@@ -8,14 +8,17 @@ widget with per-deck alpha (crossfades / fades to black).
 from __future__ import annotations
 
 import logging
+import time
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QCloseEvent, QGuiApplication, QImage, QMatrix4x4, QOpenGLContext, QScreen
-from PySide6.QtOpenGL import QOpenGLFramebufferObject, QOpenGLTextureBlitter
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QCloseEvent, QColor, QGuiApplication, QImage, QMatrix4x4, QOpenGLContext, QScreen
+from PySide6.QtOpenGL import QOpenGLFramebufferObject, QOpenGLTexture, QOpenGLTextureBlitter
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
+from cueplayback.core.cue_model import TestCardSettings
 from cueplayback.core.playback_engine import Deck, PlaybackEngine
+from cueplayback.ui.test_card import render_test_card
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +30,11 @@ GL_ONE_MINUS_SRC_ALPHA = 0x0303
 GL_BLEND = 0x0BE2
 GL_COLOR_BUFFER_BIT = 0x4000
 GL_FRAMEBUFFER = 0x8D40
+GL_SCISSOR_TEST = 0x0C11
+GL_READ_FRAMEBUFFER = 0x8CA8
+GL_DRAW_FRAMEBUFFER = 0x8CA9
+GL_LINEAR = 0x2601
+SYNC_BAR_PERIOD_S = 2.0
 
 
 class VideoCompositor(QOpenGLWidget):
@@ -39,9 +47,18 @@ class VideoCompositor(QOpenGLWidget):
         self.engine = engine
         self._blitter: QOpenGLTextureBlitter | None = None
         self._fbos: dict[str, QOpenGLFramebufferObject] = {}
+        self._preview_fbo: QOpenGLFramebufferObject | None = None
         self._proc_fn = None  # keep the ctypes callback alive
         self._contexts_created = False
         self._render_error_logged = False
+        self._white_tex: QOpenGLTexture | None = None
+        self._card_tex: QOpenGLTexture | None = None
+        self._card_key: tuple | None = None
+        self.test_card: TestCardSettings | None = None  # None = off
+        self.output_name = ""
+        self._card_timer = QTimer(self)  # repaint at display rate only while the sync bar moves
+        self._card_timer.setInterval(16)
+        self._card_timer.timeout.connect(self.update)
         self.setUpdateBehavior(QOpenGLWidget.UpdateBehavior.NoPartialUpdate)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self._mpvFrameReady.connect(self.update, Qt.ConnectionType.QueuedConnection)
@@ -103,6 +120,12 @@ class VideoCompositor(QOpenGLWidget):
                 except Exception:  # noqa: BLE001
                     log.exception("Freeing mpv render context failed")
         self._fbos.clear()
+        self._preview_fbo = None
+        for tex in (self._white_tex, self._card_tex):
+            if tex is not None:
+                tex.destroy()
+        self._white_tex = self._card_tex = None
+        self._card_key = None
         if self._blitter is not None:
             self._blitter.destroy()
             self._blitter = None
@@ -146,22 +169,77 @@ class VideoCompositor(QOpenGLWidget):
         f.glClearColor(0.0, 0.0, 0.0, 1.0)
         f.glClear(GL_COLOR_BUFFER_BIT)
 
+        if self._blitter is None:
+            return
         layers = self.engine.draw_layers()
-        if not layers or self._blitter is None:
+        white = self.engine.white_level()
+        card = self.test_card
+        if not layers and white <= 0.001 and card is None:
             return
         f.glEnable(GL_BLEND)
         # Blend colour; keep destination alpha opaque so the widget never turns translucent.
         f.glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE)
         self._blitter.bind()
         identity = QMatrix4x4()
-        for deck, alpha in layers:
-            fbo = self._fbos.get(deck.name)
+        bottom_left = QOpenGLTextureBlitter.Origin.OriginBottomLeft
+        for layer in layers:
+            fbo = self._fbos.get(layer.deck.name)
             if fbo is None:
                 continue
-            self._blitter.setOpacity(alpha)
-            self._blitter.blit(fbo.texture(), identity, QOpenGLTextureBlitter.Origin.OriginBottomLeft)
+            if layer.clip is not None:  # wipe: draw only the visible slice
+                anchor, frac = layer.clip
+                vis = max(0, min(w, round(w * frac)))
+                if vis <= 0:
+                    continue
+                x = 0 if anchor == "left" else w - vis
+                f.glEnable(GL_SCISSOR_TEST)
+                f.glScissor(x, 0, vis, h)
+            self._blitter.setOpacity(layer.alpha)
+            self._blitter.blit(fbo.texture(), identity, bottom_left)
+            if layer.clip is not None:
+                f.glDisable(GL_SCISSOR_TEST)
+        if white > 0.001:
+            self._blitter.setOpacity(white)
+            self._blitter.blit(self._white_texture().textureId(), identity, bottom_left)
+        if card is not None:
+            self._draw_test_card(f, card, w, h, identity)
         self._blitter.release()
         f.glDisable(GL_BLEND)
+
+    def _white_texture(self) -> QOpenGLTexture:
+        if self._white_tex is None:
+            img = QImage(4, 4, QImage.Format.Format_RGBA8888)
+            img.fill(QColor(255, 255, 255))
+            self._white_tex = QOpenGLTexture(img, QOpenGLTexture.MipMapGeneration.DontGenerateMipMaps)
+        return self._white_tex
+
+    def _draw_test_card(self, f, card: TestCardSettings, w: int, h: int, identity: QMatrix4x4) -> None:
+        key = (w, h, card.label, card.show_grid, card.show_resolution, self.output_name)
+        if self._card_tex is None or self._card_key != key:
+            if self._card_tex is not None:
+                self._card_tex.destroy()
+            img = render_test_card(QSize(w, h), card, self.output_name)
+            self._card_tex = QOpenGLTexture(img, QOpenGLTexture.MipMapGeneration.DontGenerateMipMaps)
+            self._card_tex.setMinMagFilters(QOpenGLTexture.Filter.Linear, QOpenGLTexture.Filter.Linear)
+            self._card_key = key
+        self._blitter.setOpacity(1.0)
+        self._blitter.blit(self._card_tex.textureId(), identity, QOpenGLTextureBlitter.Origin.OriginTopLeft)
+        if card.sync_bar:  # vertical bar sweeping left->right; judder or tearing = sync problem
+            bar_w = max(4, w // 60)
+            phase = (time.monotonic() % SYNC_BAR_PERIOD_S) / SYNC_BAR_PERIOD_S
+            x = int(phase * (w + bar_w)) - bar_w
+            f.glEnable(GL_SCISSOR_TEST)
+            f.glScissor(max(0, x), 0, max(0, min(bar_w, w - x, bar_w + x)), h)
+            self._blitter.blit(self._white_texture().textureId(), identity, QOpenGLTextureBlitter.Origin.OriginBottomLeft)
+            f.glDisable(GL_SCISSOR_TEST)
+
+    def set_test_card(self, settings: TestCardSettings | None) -> None:
+        self.test_card = settings
+        if settings is not None and settings.sync_bar:
+            self._card_timer.start()
+        else:
+            self._card_timer.stop()
+        self.update()
 
     def _report_swap(self) -> None:
         for deck in self.engine.decks:
@@ -171,10 +249,39 @@ class VideoCompositor(QOpenGLWidget):
                 except Exception:  # noqa: BLE001
                     pass
 
-    def grab_preview(self) -> QImage:
-        if not self.isValid() or not self.engine.available:
+    def grab_preview(self, max_size: QSize | None = None) -> QImage:
+        """Small copy of the last composited frame for the operator's confidence monitor.
+
+        The frame is downscaled on the GPU (one framebuffer blit) before reading back,
+        so only a few hundred KB cross the bus instead of a full-resolution re-render
+        plus readback (``grabFramebuffer``), which stalled the UI thread for 40-70 ms
+        with 1080p output.
+        """
+        if not self.isValid():
             return QImage()
-        return self.grabFramebuffer()
+        dpr = self.devicePixelRatioF()
+        w, h = max(1, int(self.width() * dpr)), max(1, int(self.height() * dpr))
+        target = QSize(w, h)
+        if max_size is not None and max_size.isValid() and (max_size.width() < w or max_size.height() < h):
+            target = target.scaled(max_size, Qt.AspectRatioMode.KeepAspectRatio)
+        target = target.expandedTo(QSize(16, 9))
+        self.makeCurrent()
+        try:
+            ctx = QOpenGLContext.currentContext()
+            extra = ctx.extraFunctions() if ctx is not None else None
+            if extra is None:
+                return self.grabFramebuffer()
+            fbo = self._preview_fbo
+            if fbo is None or fbo.size() != target:
+                fbo = self._preview_fbo = QOpenGLFramebufferObject(target)
+            extra.glBindFramebuffer(GL_READ_FRAMEBUFFER, self.defaultFramebufferObject())
+            extra.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo.handle())
+            extra.glBlitFramebuffer(0, 0, w, h, 0, 0, target.width(), target.height(),
+                                    GL_COLOR_BUFFER_BIT, GL_LINEAR)
+            extra.glBindFramebuffer(GL_FRAMEBUFFER, self.defaultFramebufferObject())
+            return fbo.toImage()
+        finally:
+            self.doneCurrent()
 
 
 class OutputWindow(QWidget):
@@ -210,6 +317,7 @@ class OutputWindow(QWidget):
 
     def show_windowed(self) -> None:
         self.screen_name = None
+        self.compositor.output_name = "Windowed test mode"
         if self.isFullScreen():
             self.showNormal()
         self._set_flags(Qt.WindowType.Window)
@@ -226,6 +334,7 @@ class OutputWindow(QWidget):
 
     def show_on_screen(self, screen: QScreen) -> None:
         self.screen_name = screen.name()
+        self.compositor.output_name = screen.name()
         if self.isFullScreen():
             self.showNormal()
         self._set_flags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)

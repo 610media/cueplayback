@@ -15,6 +15,9 @@ from typing import Any, Iterable, Iterator
 
 MIN_FADE_SECONDS = 0.0
 MAX_FADE_SECONDS = 10.0
+MIN_SPEED = 0.1
+MAX_SPEED = 4.0
+MAX_LOOP_COUNT = 9999
 
 
 # --------------------------------------------------------------------------- #
@@ -26,6 +29,7 @@ class CueType(str, Enum):
     IMAGE = "image"
     BLACKOUT = "blackout"
     PAUSE = "pause"
+    SEPARATOR = "separator"  # visual section header, skipped during playback
 
     @property
     def label(self) -> str:
@@ -35,6 +39,7 @@ class CueType(str, Enum):
             CueType.IMAGE: "Still",
             CueType.BLACKOUT: "Blackout",
             CueType.PAUSE: "Pause",
+            CueType.SEPARATOR: "Separator",
         }[self]
 
     @property
@@ -45,11 +50,21 @@ class CueType(str, Enum):
     def is_visual(self) -> bool:
         return self in (CueType.VIDEO, CueType.IMAGE)
 
+    @property
+    def is_timed(self) -> bool:
+        """Has a media timeline (trim, speed, seek, loop count)."""
+        return self in (CueType.VIDEO, CueType.AUDIO)
+
+    @property
+    def is_playable(self) -> bool:
+        return self is not CueType.SEPARATOR
+
 
 class FollowAction(str, Enum):
     STOP = "stop"
     AUTO_CONTINUE = "auto_continue"
     LOOP = "loop"
+    GOTO = "goto"
 
     @property
     def label(self) -> str:
@@ -57,21 +72,43 @@ class FollowAction(str, Enum):
             FollowAction.STOP: "Stop",
             FollowAction.AUTO_CONTINUE: "Auto-Continue",
             FollowAction.LOOP: "Loop",
+            FollowAction.GOTO: "Goto Cue",
         }[self]
 
 
 class TransitionType(str, Enum):
     CUT = "cut"
-    FADE = "fade"  # outgoing fades to black while incoming fades up from black
-    CROSSFADE = "crossfade"  # incoming dissolves over the outgoing cue
+    CROSSFADE = "crossfade"  # dissolve over the outgoing picture
+    FADE = "fade"  # fade through black
+    WIPE_LEFT = "wipe_left"
+    WIPE_RIGHT = "wipe_right"
+    DIP_WHITE = "dip_white"
 
     @property
     def label(self) -> str:
         return {
             TransitionType.CUT: "Cut",
-            TransitionType.FADE: "Fade",
-            TransitionType.CROSSFADE: "Crossfade",
+            TransitionType.CROSSFADE: "Crossfade / Dissolve",
+            TransitionType.FADE: "Fade Through Black",
+            TransitionType.WIPE_LEFT: "Wipe Left",
+            TransitionType.WIPE_RIGHT: "Wipe Right",
+            TransitionType.DIP_WHITE: "Dip to White",
         }[self]
+
+    @property
+    def short(self) -> str:
+        return {
+            TransitionType.CUT: "Cut",
+            TransitionType.CROSSFADE: "X-fade",
+            TransitionType.FADE: "Fade",
+            TransitionType.WIPE_LEFT: "Wipe ←",
+            TransitionType.WIPE_RIGHT: "Wipe →",
+            TransitionType.DIP_WHITE: "Dip White",
+        }[self]
+
+    @property
+    def is_wipe(self) -> bool:
+        return self in (TransitionType.WIPE_LEFT, TransitionType.WIPE_RIGHT)
 
 
 class CueState(str, Enum):
@@ -153,6 +190,13 @@ def _opt_float(value: Any) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def _opt_int(value: Any) -> int | None:
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def format_timecode(seconds: float | None, *, signed: bool = False) -> str:
     """Format seconds as ``HH:MM:SS.cc`` (centiseconds). None renders as dashes."""
     if seconds is None or not math.isfinite(seconds):
@@ -198,12 +242,42 @@ class MediaMetadata:
     audio_codec: str | None = None
     has_video: bool = False
     has_audio: bool = False
+    # Phase 2 additions (absent in Phase 1 files -> defaults)
+    pix_fmt: str | None = None
+    color_space: str | None = None
+    color_primaries: str | None = None
+    color_transfer: str | None = None
+    color_range: str | None = None
+    audio_channels: int | None = None
+    channel_layout: str | None = None
+    sample_rate: int | None = None
+    bit_rate: int | None = None
 
     @property
     def resolution(self) -> str:
         if self.width and self.height:
             return f"{self.width}x{self.height}"
         return ""
+
+    @property
+    def color_description(self) -> str:
+        bits = [b for b in (self.color_space, self.color_primaries, self.color_transfer) if b]
+        text = " / ".join(dict.fromkeys(bits))
+        if self.color_range:
+            text = f"{text} ({self.color_range} range)" if text else f"{self.color_range} range"
+        return text
+
+    @property
+    def audio_description(self) -> str:
+        if not self.has_audio:
+            return ""
+        bits = [self.audio_codec or "audio"]
+        if self.audio_channels:
+            layout = f" ({self.channel_layout})" if self.channel_layout else ""
+            bits.append(f"{self.audio_channels} ch{layout}")
+        if self.sample_rate:
+            bits.append(f"{self.sample_rate / 1000:g} kHz")
+        return " · ".join(bits)
 
     def summary(self) -> str:
         bits = []
@@ -227,27 +301,43 @@ class MediaMetadata:
             "audio_codec": self.audio_codec,
             "has_video": self.has_video,
             "has_audio": self.has_audio,
+            "pix_fmt": self.pix_fmt,
+            "color_space": self.color_space,
+            "color_primaries": self.color_primaries,
+            "color_transfer": self.color_transfer,
+            "color_range": self.color_range,
+            "audio_channels": self.audio_channels,
+            "channel_layout": self.channel_layout,
+            "sample_rate": self.sample_rate,
+            "bit_rate": self.bit_rate,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "MediaMetadata":
         data = data or {}
 
-        def _int(v: Any) -> int | None:
-            try:
-                return int(v) if v is not None else None
-            except (TypeError, ValueError):
-                return None
+        def _s(key: str) -> str | None:
+            v = data.get(key)
+            return str(v) if v else None
 
         return cls(
             duration=_opt_float(data.get("duration")),
-            width=_int(data.get("width")),
-            height=_int(data.get("height")),
+            width=_opt_int(data.get("width")),
+            height=_opt_int(data.get("height")),
             fps=_opt_float(data.get("fps")),
-            video_codec=data.get("video_codec") or None,
-            audio_codec=data.get("audio_codec") or None,
+            video_codec=_s("video_codec"),
+            audio_codec=_s("audio_codec"),
             has_video=bool(data.get("has_video", False)),
             has_audio=bool(data.get("has_audio", False)),
+            pix_fmt=_s("pix_fmt"),
+            color_space=_s("color_space"),
+            color_primaries=_s("color_primaries"),
+            color_transfer=_s("color_transfer"),
+            color_range=_s("color_range"),
+            audio_channels=_opt_int(data.get("audio_channels")),
+            channel_layout=_s("channel_layout"),
+            sample_rate=_opt_int(data.get("sample_rate")),
+            bit_rate=_opt_int(data.get("bit_rate")),
         )
 
 
@@ -318,41 +408,101 @@ class Trim:
             return cls(in_pt, None)
 
 
+def _transition_type(value: Any, default: TransitionType) -> TransitionType:
+    try:
+        return TransitionType(value)
+    except ValueError:
+        return default
+
+
 @dataclass
 class Transition:
-    """Fade-in / fade-out timing. Durations are always clamped to 0.0–10.0 s."""
+    """Independent In and Out transitions. Durations are clamped to 0.0–10.0 s.
+
+    ``type`` is the In transition (how the cue arrives on air); ``out_type`` is how it
+    leaves when it ends or is stopped with nothing following it.
+    """
 
     type: TransitionType = TransitionType.CROSSFADE
     fade_in: float = 0.5
     fade_out: float = 0.5
+    out_type: TransitionType = TransitionType.FADE
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name in ("fade_in", "fade_out"):
             value = round(clamp(_to_float(value, 0.0), MIN_FADE_SECONDS, MAX_FADE_SECONDS), 3)
-        elif name == "type":
+        elif name in ("type", "out_type"):
             value = TransitionType(value)
         super().__setattr__(name, value)
+
+    @property
+    def in_type(self) -> TransitionType:
+        return self.type
 
     @property
     def effective_fade_in(self) -> float:
         return 0.0 if self.type is TransitionType.CUT else self.fade_in
 
+    @property
+    def effective_fade_out(self) -> float:
+        return 0.0 if self.out_type is TransitionType.CUT else self.fade_out
+
     def label(self) -> str:
-        if self.type is TransitionType.CUT:
-            return f"Cut / out {self.fade_out:.1f}s" if self.fade_out else "Cut"
-        return f"{self.type.label} {self.fade_in:.1f}s / {self.fade_out:.1f}s"
+        def part(ttype: TransitionType, seconds: float) -> str:
+            if ttype is TransitionType.CUT or seconds <= 0:
+                return "Cut"
+            return f"{ttype.short} {seconds:.1f}s"
+
+        return f"{part(self.type, self.fade_in)} | {part(self.out_type, self.fade_out)}"
 
     def to_dict(self) -> dict[str, Any]:
-        return {"type": self.type.value, "fade_in": self.fade_in, "fade_out": self.fade_out}
+        return {
+            "type": self.type.value,
+            "fade_in": self.fade_in,
+            "fade_out": self.fade_out,
+            "out_type": self.out_type.value,
+        }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "Transition":
         data = data or {}
-        try:
-            ttype = TransitionType(data.get("type", TransitionType.CROSSFADE.value))
-        except ValueError:
-            ttype = TransitionType.CROSSFADE
-        return cls(ttype, data.get("fade_in", 0.5), data.get("fade_out", 0.5))
+        return cls(
+            _transition_type(data.get("type", TransitionType.CROSSFADE.value), TransitionType.CROSSFADE),
+            data.get("fade_in", 0.5),
+            data.get("fade_out", 0.5),
+            # Phase 1 files have no out_type: their fade-out always went to black.
+            _transition_type(data.get("out_type", TransitionType.FADE.value), TransitionType.FADE),
+        )
+
+
+@dataclass
+class TestCardSettings:
+    """Broadcast test card options (stored per show)."""
+
+    __test__ = False  # not a pytest test class
+
+    label: str = "CuePlayback"
+    show_grid: bool = True
+    show_resolution: bool = True
+    sync_bar: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "label": self.label,
+            "show_grid": self.show_grid,
+            "show_resolution": self.show_resolution,
+            "sync_bar": self.sync_bar,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "TestCardSettings":
+        data = data or {}
+        return cls(
+            label=str(data.get("label", "CuePlayback")),
+            show_grid=bool(data.get("show_grid", True)),
+            show_resolution=bool(data.get("show_resolution", True)),
+            sync_bar=bool(data.get("sync_bar", True)),
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -377,6 +527,13 @@ class Cue:
     follow_action: FollowAction = FollowAction.STOP
     notes: str = ""
     id: str = field(default_factory=_new_id)
+    # Phase 2
+    speed: float = 1.0  # 0.1–4.0 (10 %–400 %)
+    pitch_correction: bool = True
+    loop_count: int | None = None  # plays when follow is LOOP; None = infinite
+    loop_then: FollowAction = FollowAction.STOP  # after a finite loop count
+    goto_target: str | None = None  # cue id for GOTO follow actions
+    thumbnail_path: str | None = None  # custom thumbnail image
     state: CueState = field(default=CueState.IDLE, compare=False, repr=False)
 
     def __setattr__(self, name: str, value: Any) -> None:
@@ -384,6 +541,19 @@ class Cue:
             value = clamp(_to_float(value, 1.0), 0.0, 1.0)
         elif name == "hold_duration":
             value = max(0.0, _to_float(value, 0.0))
+        elif name == "speed":
+            value = round(clamp(_to_float(value, 1.0), MIN_SPEED, MAX_SPEED), 3)
+        elif name == "pitch_correction":
+            value = bool(value)
+        elif name == "loop_count":
+            count = _opt_int(value)
+            value = int(clamp(count, 1, MAX_LOOP_COUNT)) if count is not None and count >= 1 else None
+        elif name == "loop_then":
+            value = FollowAction(value)
+            if value is FollowAction.LOOP:
+                value = FollowAction.STOP
+        elif name in ("goto_target", "thumbnail_path"):
+            value = str(value) if value else None
         elif name == "cue_type":
             value = CueType(value)
         elif name == "follow_action":
@@ -428,32 +598,82 @@ class Cue:
             cue.follow_action = FollowAction.AUTO_CONTINUE
         return cue
 
+    @classmethod
+    def separator(cls, name: str = "SECTION") -> "Cue":
+        return cls(
+            name=name,
+            cue_type=CueType.SEPARATOR,
+            transition=Transition(TransitionType.CUT, 0.0, 0.0, TransitionType.CUT),
+        )
+
     # ---- derived properties ---------------------------------------------- #
     @property
     def is_media(self) -> bool:
         return self.cue_type.is_media
 
     @property
+    def is_playable(self) -> bool:
+        return self.cue_type.is_playable
+
+    @property
     def media_missing(self) -> bool:
         return bool(self.media_path) and not Path(self.media_path).exists()
 
     @property
+    def is_infinite_loop(self) -> bool:
+        return self.follow_action is FollowAction.LOOP and self.loop_count is None
+
+    @property
+    def end_action(self) -> FollowAction:
+        """What happens once the cue (including all finite loops) has finished."""
+        if self.follow_action is FollowAction.LOOP:
+            return FollowAction.LOOP if self.loop_count is None else self.loop_then
+        return self.follow_action
+
+    @property
     def duration(self) -> float | None:
-        """Playable duration in seconds (None = indefinite / unknown)."""
-        if self.cue_type in (CueType.VIDEO, CueType.AUDIO):
-            return self.trim.effective_duration(self.media.duration)
+        """Wall-clock duration of one play in seconds (None = indefinite / unknown)."""
+        if self.cue_type.is_timed:
+            d = self.trim.effective_duration(self.media.duration)
+            return None if d is None else d / self.speed
+        if self.cue_type is CueType.SEPARATOR:
+            return None
         return self.hold_duration if self.hold_duration > 0 else None
 
     def duration_label(self) -> str:
+        if self.cue_type is CueType.SEPARATOR:
+            return ""
         d = self.duration
         if d is None:
-            return "—" if self.cue_type in (CueType.VIDEO, CueType.AUDIO) else "∞ Hold"
+            return "—" if self.cue_type.is_timed else "∞ Hold"
         return format_timecode(d)
 
     def trim_label(self) -> str:
-        if self.cue_type not in (CueType.VIDEO, CueType.AUDIO):
+        if not self.cue_type.is_timed:
             return "—"
         return self.trim.label()
+
+    def follow_label(self, cues: "CueList | None" = None) -> str:
+        fa = self.follow_action
+        if fa is FollowAction.LOOP:
+            if self.loop_count is None:
+                return "Loop ∞"
+            then = self.loop_then
+            if then is FollowAction.GOTO:
+                return f"Loop ×{self.loop_count} → {self._goto_label(cues)}"
+            return f"Loop ×{self.loop_count} → {then.label}"
+        if fa is FollowAction.GOTO:
+            return f"Goto {self._goto_label(cues)}"
+        return fa.label
+
+    def _goto_label(self, cues: "CueList | None") -> str:
+        if cues is None or not self.goto_target:
+            return "?"
+        target = cues.get(self.goto_target)
+        if target is None:
+            return "(missing)"
+        number = cues.number_of(target.id)
+        return f"#{number} {target.name}" if number else target.name
 
     # ---- state machine ---------------------------------------------------- #
     def can_transition_to(self, new_state: CueState) -> bool:
@@ -487,6 +707,12 @@ class Cue:
             "opacity": self.opacity,
             "follow_action": self.follow_action.value,
             "notes": self.notes,
+            "speed": self.speed,
+            "pitch_correction": self.pitch_correction,
+            "loop_count": self.loop_count,
+            "loop_then": self.loop_then.value,
+            "goto_target": self.goto_target,
+            "thumbnail_path": self.thumbnail_path,
         }
 
     @classmethod
@@ -497,10 +723,13 @@ class Cue:
             ctype = CueType(data["type"])
         except (KeyError, ValueError) as exc:
             raise ValueError(f"cue has invalid type: {data.get('type')!r}") from exc
-        try:
-            follow = FollowAction(data.get("follow_action", FollowAction.STOP.value))
-        except ValueError:
-            follow = FollowAction.STOP
+
+        def _follow(key: str) -> FollowAction:
+            try:
+                return FollowAction(data.get(key, FollowAction.STOP.value))
+            except ValueError:
+                return FollowAction.STOP
+
         return cls(
             name=data.get("name") or "Untitled",
             cue_type=ctype,
@@ -511,9 +740,15 @@ class Cue:
             hold_duration=data.get("hold_duration", 0.0),
             volume=data.get("volume", 1.0),
             opacity=data.get("opacity", 1.0),
-            follow_action=follow,
+            follow_action=_follow("follow_action"),
             notes=str(data.get("notes", "")),
             id=str(data.get("id") or _new_id()),
+            speed=data.get("speed", 1.0),
+            pitch_correction=data.get("pitch_correction", True),
+            loop_count=data.get("loop_count"),
+            loop_then=_follow("loop_then"),
+            goto_target=data.get("goto_target"),
+            thumbnail_path=data.get("thumbnail_path"),
         )
 
 
@@ -523,12 +758,14 @@ class Cue:
 class CueList:
     """Ordered cues plus the *standby* playhead (the cue the next GO will fire).
 
-    The playhead is tracked by cue id so it survives re-ordering.
+    The playhead is tracked by cue id so it survives re-ordering, and it never
+    rests on a separator: separators are skipped automatically.
     """
 
     def __init__(self, cues: Iterable[Cue] | None = None) -> None:
         self._cues: list[Cue] = list(cues or [])
-        self._standby_id: str | None = self._cues[0].id if self._cues else None
+        self._standby_id: str | None = None
+        self.set_standby(0)
 
     # ---- container protocol ---------------------------------------------- #
     def __len__(self) -> int:
@@ -554,6 +791,27 @@ class CueList:
         i = self.index_of(cue_id)
         return self._cues[i] if i >= 0 else None
 
+    def playable_cues(self) -> list[Cue]:
+        return [c for c in self._cues if c.is_playable]
+
+    def number_of(self, cue_id: str | None) -> int | None:
+        """1-based number among playable cues (separators are not numbered)."""
+        n = 0
+        for cue in self._cues:
+            if cue.is_playable:
+                n += 1
+            if cue.id == cue_id:
+                return n if cue.is_playable else None
+        return None
+
+    def _playable_from(self, index: int, step: int = 1) -> int:
+        i = index
+        while 0 <= i < len(self._cues):
+            if self._cues[i].is_playable:
+                return i
+            i += step
+        return -1
+
     # ---- standby playhead ------------------------------------------------- #
     @property
     def standby_index(self) -> int:
@@ -564,10 +822,9 @@ class CueList:
         return self.get(self._standby_id)
 
     def set_standby(self, index: int) -> Cue | None:
-        if 0 <= index < len(self._cues):
-            self._standby_id = self._cues[index].id
-        else:
-            self._standby_id = None
+        """Put the first playable cue at or after ``index`` on standby."""
+        j = self._playable_from(index) if 0 <= index < len(self._cues) else -1
+        self._standby_id = self._cues[j].id if j >= 0 else None
         return self.standby_cue
 
     def advance_from(self, cue_id: str) -> Cue | None:
@@ -577,18 +834,38 @@ class CueList:
 
     def next_cue_after(self, cue_id: str | None) -> Cue | None:
         i = self.index_of(cue_id)
-        if i < 0 or i + 1 >= len(self._cues):
+        if i < 0:
             return None
-        return self._cues[i + 1]
+        j = self._playable_from(i + 1)
+        return self._cues[j] if j >= 0 else None
+
+    def follow_target(self, cue: Cue) -> Cue | None:
+        """The cue that ``cue``'s follow action will fire when it ends (None = stop)."""
+        action = cue.end_action
+        if action is FollowAction.AUTO_CONTINUE:
+            return self.next_cue_after(cue.id)
+        if action is FollowAction.GOTO:
+            target = self.get(cue.goto_target)
+            return target if target is not None and target.is_playable else None
+        return None
 
     def step_standby(self, delta: int) -> Cue | None:
-        """Move the playhead by ``delta`` cues without firing anything (PREV/NEXT)."""
-        if not self._cues:
+        """Move the playhead by ``delta`` playable cues without firing anything (PREV/NEXT)."""
+        if not self.playable_cues():
             return None
         i = self.standby_index
         if i < 0:
             i = len(self._cues) if delta < 0 else -1
-        return self.set_standby(int(clamp(i + delta, 0, len(self._cues) - 1)))
+        step = 1 if delta > 0 else -1
+        for _ in range(abs(delta)):
+            j = self._playable_from(i + step, step)
+            if j < 0:
+                break
+            i = j
+        if not 0 <= i < len(self._cues):  # nothing to move to: stay at the nearest end
+            i = self._playable_from(len(self._cues) - 1, -1) if delta < 0 else self._playable_from(0)
+        self._standby_id = self._cues[i].id
+        return self.standby_cue
 
     # ---- editing ---------------------------------------------------------- #
     def append(self, cue: Cue) -> int:
@@ -597,9 +874,10 @@ class CueList:
     def insert(self, index: int, cue: Cue) -> int:
         if self.index_of(cue.id) >= 0:
             raise ValueError(f"cue {cue.id} already in list")
+        had_playable = any(c.is_playable for c in self._cues)
         index = int(clamp(index, 0, len(self._cues)))
         self._cues.insert(index, cue)
-        if self._standby_id is None and len(self._cues) == 1:
+        if self._standby_id is None and not had_playable and cue.is_playable:
             self._standby_id = cue.id
         return index
 
@@ -609,7 +887,7 @@ class CueList:
             raise KeyError(cue_id)
         cue = self._cues.pop(i)
         if cue_id == self._standby_id:
-            self._standby_id = self._cues[i].id if i < len(self._cues) else None
+            self.set_standby(i)
         return cue
 
     def clear(self) -> None:
@@ -625,13 +903,24 @@ class CueList:
         to_row = int(clamp(to_row, 0, len(self._cues)))
         moving = [self._cues[r] for r in rows]
         insert_at = to_row - sum(1 for r in rows if r < to_row)
-        remaining = [c for i, c in enumerate(self._cues) if i not in set(rows)]
+        row_set = set(rows)
+        remaining = [c for i, c in enumerate(self._cues) if i not in row_set]
         self._cues = remaining[:insert_at] + moving + remaining[insert_at:]
         return list(range(insert_at, insert_at + len(moving)))
 
     def reset_states(self) -> None:
         for cue in self._cues:
             cue.reset_state()
+
+    def prune_goto_targets(self) -> int:
+        """Clear goto targets that point at missing cues. Returns how many were cleared."""
+        ids = {c.id for c in self._cues}
+        cleared = 0
+        for cue in self._cues:
+            if cue.goto_target and cue.goto_target not in ids:
+                cue.goto_target = None
+                cleared += 1
+        return cleared
 
 
 # --------------------------------------------------------------------------- #
@@ -644,6 +933,7 @@ class Show:
     panic_fade: float = 1.0  # seconds for PANIC / FADE TO BLACK
     output_screen: str | None = None  # QScreen name last used for PGM output
     notes: str = ""
+    test_card: TestCardSettings = field(default_factory=TestCardSettings)
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name == "panic_fade":

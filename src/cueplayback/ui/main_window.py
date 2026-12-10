@@ -3,22 +3,25 @@
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
     QDesktopServices,
     QGuiApplication,
     QImage,
-    QKeySequence,
+    QKeyEvent,
     QPixmap,
     QScreen,
 )
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -27,26 +30,35 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
-    QProgressBar,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSlider,
+    QSpinBox,
     QSplitter,
+    QTabWidget,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
 from cueplayback import __app_name__, __org_domain__, __version__
 from cueplayback.core.cue_model import (
+    IMAGE_EXTENSIONS,
     MAX_FADE_SECONDS,
+    MAX_LOOP_COUNT,
+    MAX_SPEED,
     MEDIA_EXTENSIONS,
+    MIN_SPEED,
     Cue,
+    CueList,
     CueType,
     FollowAction,
     MediaMetadata,
@@ -60,16 +72,35 @@ from cueplayback.core.cue_model import (
 from cueplayback.core.playback_engine import PlaybackEngine, PlaybackStatus
 from cueplayback.core.show_serializer import FILE_EXTENSION, FILE_FILTER, ShowFileError, load_show, save_show
 from cueplayback.ui import styles
-from cueplayback.ui.cue_table import CueTableModel, CueTableView
+from cueplayback.ui.cue_table import CueTableModel, CueTableView, external_drop_action, local_paths
+from cueplayback.ui.media_info_panel import MediaInfoPanel
 from cueplayback.ui.output_window import OutputWindow
+from cueplayback.ui.scrub_bar import ScrubBar
+from cueplayback.ui.test_card import TestCardDialog
+from cueplayback.ui.thumbnails import ThumbnailManager
 from cueplayback.utils.media_probe import find_ffprobe, probe_media_safe
 from cueplayback.utils.paths import bin_dir, expected_libmpv_name
 
 log = logging.getLogger(__name__)
 
 PREVIEW_FPS = 10
-GO_DEBOUNCE_S = 0.25  # swallow key auto-repeat / accidental double GO
+PREVIEW_PAUSED_INTERVAL_S = 0.5  # paused & nothing animating: 2 fps is plenty
+GO_DEBOUNCE_S = 0.25  # swallow accidental double GO
 MEDIA_FILTER = "Media files (" + " ".join(f"*{e}" for e in sorted(MEDIA_EXTENSIONS)) + ");;All files (*)"
+IMAGE_FILTER = "Images (" + " ".join(f"*{e}" for e in sorted(IMAGE_EXTENSIONS)) + ")"
+TEXT_INPUTS = (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)
+
+
+def is_elevated() -> bool:
+    """True when running as Administrator on Windows (UIPI then blocks Explorer drops)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes  # noqa: PLC0415
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
 
 
 # --------------------------------------------------------------------------- #
@@ -85,7 +116,67 @@ class _ProbeTask(QRunnable):
         self.cue_id, self.path, self.signals = cue_id, path, signals
 
     def run(self) -> None:
-        self.signals.probed.emit(self.cue_id, probe_media_safe(self.path))
+        meta = probe_media_safe(self.path)
+        try:
+            self.signals.probed.emit(self.cue_id, meta)
+        except RuntimeError:  # window closed while ffprobe was running
+            pass
+
+
+# --------------------------------------------------------------------------- #
+# Transport keys
+# --------------------------------------------------------------------------- #
+class TransportKeyFilter(QObject):
+    """Application-wide transport keys that never leak into focused widgets.
+
+    Space must not "click" a focused button or toggle a checkbox, and must still
+    type a space in text fields. A QAction shortcut cannot guarantee both, so the
+    keys are routed here before any widget sees them.
+    """
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(window)
+        self.window = window
+
+    def _typing(self) -> bool:
+        w = QApplication.focusWidget()
+        if isinstance(w, TEXT_INPUTS):
+            return True
+        return isinstance(w, QComboBox) and w.isEditable()
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() != QEvent.Type.KeyPress:
+            return False
+        if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
+            return False
+        active = QApplication.activeWindow()
+        if active is not self.window and active is not self.window.output:
+            return False
+        ev: QKeyEvent = event  # type: ignore[assignment]
+        key = ev.key()
+        mods = ev.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        w = self.window
+        # PANIC works even while typing.
+        if key == Qt.Key.Key_F12 or (key == Qt.Key.Key_Escape and mods == Qt.KeyboardModifier.ShiftModifier):
+            if not ev.isAutoRepeat():
+                w.panic()
+            return True
+        if mods != Qt.KeyboardModifier.NoModifier or self._typing():
+            return False
+        actions = {
+            Qt.Key.Key_Space: w.play_pause,
+            Qt.Key.Key_Return: w.go,
+            Qt.Key.Key_Enter: w.go,
+            Qt.Key.Key_Escape: w.stop,
+            Qt.Key.Key_PageUp: w.previous_cue,
+            Qt.Key.Key_PageDown: w.next_cue,
+        }
+        handler = actions.get(key)
+        if handler is None:
+            return False
+        if not ev.isAutoRepeat() or key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+            handler()
+        return True  # consumed: focused buttons / table never see it
 
 
 # --------------------------------------------------------------------------- #
@@ -104,13 +195,36 @@ def _seconds_spin(maximum: float, special: str | None = None, step: float = 0.1)
     return spin
 
 
-class InspectorPanel(QGroupBox):
-    cueEdited = Signal(str)  # cue id
+def _row(*widgets: QWidget, stretch_first: bool = True) -> QWidget:
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    for i, child in enumerate(widgets):
+        lay.addWidget(child, 1 if (i == 0 and stretch_first) else 0)
+    return w
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__("Cue Inspector", parent)
+
+class InspectorPanel(QWidget):
+    cueEdited = Signal(str)  # cue id
+    thumbnailRequested = Signal(str)  # cue id: operator wants to pick a custom thumbnail
+    revealRequested = Signal(object, object)  # (top widget, bottom widget) to scroll into view
+    scrollToTopRequested = Signal()
+
+    def __init__(self, thumbs: ThumbnailManager, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
         self._cue: Cue | None = None
+        self._cues: CueList | None = None
         self._loading = False
+        self._thumbs = thumbs
+        thumbs.thumbnailReady.connect(self._on_thumb)
+
+        self.thumb = QLabel()
+        self.thumb.setFixedSize(160, 90)
+        self.thumb.setObjectName("previewScreen")
+        self.thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.thumb.setToolTip("Right-click a cue (or use the button) to set a custom thumbnail")
+        self.thumb_btn = QPushButton("Custom Thumbnail…")
+        self.thumb_btn.clicked.connect(lambda: self._cue and self.thumbnailRequested.emit(self._cue.id))
 
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("Cue name")
@@ -130,9 +244,20 @@ class InspectorPanel(QGroupBox):
             lbl.setFont(styles.mono_font(9, bold=False))
         self.hold = _seconds_spin(86400.0, special="∞  Hold until GO", step=0.5)
 
-        self.transition_combo = QComboBox()
-        for t in TransitionType:
-            self.transition_combo.addItem(t.label, t)
+        self.speed = QDoubleSpinBox()
+        self.speed.setRange(MIN_SPEED * 100, MAX_SPEED * 100)
+        self.speed.setDecimals(0)
+        self.speed.setSingleStep(5)
+        self.speed.setSuffix(" %")
+        self.speed.setKeyboardTracking(False)
+        self.pitch = QCheckBox("Pitch correction")
+        self.pitch.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+
+        self.in_type = QComboBox()
+        self.out_type = QComboBox()
+        for combo in (self.in_type, self.out_type):
+            for t in TransitionType:
+                combo.addItem(t.label, t.value)
         self.fade_in = _seconds_spin(MAX_FADE_SECONDS)
         self.fade_out = _seconds_spin(MAX_FADE_SECONDS)
 
@@ -148,121 +273,197 @@ class InspectorPanel(QGroupBox):
 
         self.follow_combo = QComboBox()
         for fa in FollowAction:
-            self.follow_combo.addItem(fa.label, fa)
+            self.follow_combo.addItem(fa.label, fa.value)
+        self.loop_count = QSpinBox()
+        self.loop_count.setRange(0, MAX_LOOP_COUNT)
+        self.loop_count.setSpecialValueText("∞  Infinite")
+        self.loop_count.setSuffix(" plays")
+        self.loop_count.setKeyboardTracking(False)
+        self.loop_then = QComboBox()
+        for fa in (FollowAction.STOP, FollowAction.AUTO_CONTINUE, FollowAction.GOTO):
+            self.loop_then.addItem(fa.label, fa.value)
+        self.goto_combo = QComboBox()
 
-        form = QFormLayout(self)
+        form = self.form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
+        form.addRow(_row(self.thumb, self.thumb_btn, stretch_first=False))
         form.addRow("Name", self.name_edit)
         form.addRow("Type", self.type_label)
         form.addRow("File", self.file_label)
         form.addRow("Media", self.media_label)
-        form.addRow("Trim In", self._with_tc(self.trim_in, self.trim_in_tc))
-        form.addRow("Trim Out", self._with_tc(self.trim_out, self.trim_out_tc))
+        form.addRow("Trim In", _row(self.trim_in, self.trim_in_tc))
+        form.addRow("Trim Out", _row(self.trim_out, self.trim_out_tc))
         form.addRow("Hold", self.hold)
-        form.addRow("Transition", self.transition_combo)
-        form.addRow("Fade In", self.fade_in)
-        form.addRow("Fade Out", self.fade_out)
-        form.addRow("Volume", self._with_label(self.volume, self.volume_label))
-        form.addRow("Opacity", self._with_label(self.opacity, self.opacity_label))
+        form.addRow("Speed", _row(self.speed, self.pitch))
+        form.addRow("In Transition", _row(self.in_type, self.fade_in))
+        form.addRow("Out Transition", _row(self.out_type, self.fade_out))
+        form.addRow("Volume", _row(self.volume, self.volume_label))
+        form.addRow("Opacity", _row(self.opacity, self.opacity_label))
         form.addRow("Follow Action", self.follow_combo)
+        form.addRow("Play Count", self.loop_count)
+        form.addRow("Then", self.loop_then)
+        form.addRow("Goto Cue", self.goto_combo)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+        outer.addLayout(form)
+        outer.addStretch(1)
 
         self.name_edit.editingFinished.connect(self._apply_name)
         self.trim_in.valueChanged.connect(self._apply_trim_in)
         self.trim_out.valueChanged.connect(self._apply_trim_out)
         self.hold.valueChanged.connect(self._apply_hold)
-        self.transition_combo.currentIndexChanged.connect(self._apply_transition)
+        self.speed.valueChanged.connect(self._apply_speed)
+        self.pitch.toggled.connect(self._apply_speed)
+        for w in (self.in_type, self.out_type):
+            w.currentIndexChanged.connect(self._apply_transition)
         self.fade_in.valueChanged.connect(self._apply_transition)
         self.fade_out.valueChanged.connect(self._apply_transition)
         self.volume.valueChanged.connect(self._apply_volume)
         self.opacity.valueChanged.connect(self._apply_opacity)
         self.follow_combo.currentIndexChanged.connect(self._apply_follow)
-        self.set_cue(None)
-
-    @staticmethod
-    def _with_tc(spin: QWidget, label: QLabel) -> QWidget:
-        w = QWidget()
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(spin, 1)
-        lay.addWidget(label)
-        return w
-
-    @staticmethod
-    def _with_label(slider: QSlider, label: QLabel) -> QWidget:
-        w = QWidget()
-        lay = QHBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(slider, 1)
-        lay.addWidget(label)
-        return w
+        self.loop_count.valueChanged.connect(self._apply_follow)
+        self.loop_then.currentIndexChanged.connect(self._apply_follow)
+        self.goto_combo.currentIndexChanged.connect(self._apply_follow)
+        self.set_cue(None, None)
 
     @property
     def cue(self) -> Cue | None:
         return self._cue
 
-    def set_cue(self, cue: Cue | None) -> None:
+    # Combos store enum *values*: Qt turns str-enums into plain strings, so an
+    # ``is FollowAction.GOTO`` check on raw currentData() would never match.
+    def _follow(self) -> FollowAction:
+        return FollowAction(self.follow_combo.currentData() or FollowAction.STOP.value)
+
+    def _then(self) -> FollowAction:
+        return FollowAction(self.loop_then.currentData() or FollowAction.STOP.value)
+
+    def _rows(self, mapping: dict[QWidget, bool]) -> None:
+        for field, visible in mapping.items():
+            # Rows built with _row() wrap the editor in a container widget.
+            container = field.parentWidget()
+            target = container if container is not None and container is not self else field
+            self.form.setRowVisible(target, visible)
+
+    def _on_thumb(self, cue_id: str) -> None:
+        if self._cue is not None and self._cue.id == cue_id:
+            self._refresh_thumb()
+
+    def _refresh_thumb(self) -> None:
+        cue = self._cue
+        pix = self._thumbs.full(cue) if cue is not None else None
+        if pix is not None:
+            self.thumb.setPixmap(pix)
+        else:
+            self.thumb.clear()
+            glyph = {"audio": "♪", "blackout": "■ BLACK", "pause": "❚❚ PAUSE"}
+            self.thumb.setText(glyph.get(cue.cue_type.value, "") if cue else "")
+
+    def set_cue(self, cue: Cue | None, cues: CueList | None) -> None:
+        if cue is not self._cue:
+            self.scrollToTopRequested.emit()  # a new cue always starts at Thumbnail/Name/Type
         self._cue = cue
+        self._cues = cues
         self._loading = True
         try:
-            editors = (
-                self.name_edit, self.trim_in, self.trim_out, self.hold, self.transition_combo,
-                self.fade_in, self.fade_out, self.volume, self.opacity, self.follow_combo,
-            )
-            if cue is None:
-                for w in editors:
-                    w.setEnabled(False)
-                self.name_edit.setText("")
-                self.type_label.setText("No cue selected")
-                self.file_label.setText("—")
-                self.media_label.setText("—")
-                return
-            timed = cue.cue_type in (CueType.VIDEO, CueType.AUDIO)
-            self.name_edit.setEnabled(True)
-            self.name_edit.setText(cue.name)
-            self.type_label.setText(cue.cue_type.label)
-            if cue.media_path:
-                missing = "  ⚠ MISSING" if cue.media_missing else ""
-                self.file_label.setText(f"{Path(cue.media_path).name}{missing}")
-                self.file_label.setToolTip(cue.media_path)
-            else:
-                self.file_label.setText("—")
-                self.file_label.setToolTip("")
-            dur = cue.media.duration
-            self.media_label.setText(
-                (f"{format_timecode(dur)} · " if dur else "") + cue.media.summary() if cue.is_media else "—"
-            )
-
-            max_t = dur if (timed and dur) else 86400.0
-            for spin in (self.trim_in, self.trim_out):
-                spin.setEnabled(timed)
-                spin.setMaximum(max_t)
-            self.trim_in.setValue(cue.trim.in_point)
-            self.trim_out.setValue(cue.trim.out_point or 0.0)
-            self._update_tc_labels()
-
-            self.hold.setEnabled(not timed)
-            self.hold.setValue(cue.hold_duration)
-
-            self.transition_combo.setEnabled(cue.cue_type is not CueType.PAUSE)
-            self.transition_combo.setCurrentIndex(self.transition_combo.findData(cue.transition.type))
-            self.fade_in.setEnabled(cue.cue_type is not CueType.PAUSE)
-            self.fade_out.setEnabled(cue.is_media)
-            self.fade_in.setValue(cue.transition.fade_in)
-            self.fade_out.setValue(cue.transition.fade_out)
-
-            self.volume.setEnabled(timed)
-            self.volume.setValue(round(cue.volume * 100))
-            self.volume_label.setText(f"{round(cue.volume * 100)}%")
-            self.opacity.setEnabled(cue.cue_type.is_visual)
-            self.opacity.setValue(round(cue.opacity * 100))
-            self.opacity_label.setText(f"{round(cue.opacity * 100)}%")
-
-            self.follow_combo.setEnabled(True)
-            self.follow_combo.setCurrentIndex(self.follow_combo.findData(cue.follow_action))
+            self._populate(cue)
         finally:
             self._loading = False
+
+    def _populate(self, cue: Cue | None) -> None:
+        editors = (
+            self.name_edit, self.trim_in, self.trim_out, self.hold, self.speed, self.pitch, self.in_type,
+            self.out_type, self.fade_in, self.fade_out, self.volume, self.opacity, self.follow_combo,
+            self.loop_count, self.loop_then, self.goto_combo, self.thumb_btn,
+        )
+        for w in editors:
+            w.setEnabled(cue is not None)
+        self._refresh_thumb()
+        if cue is None:
+            self.name_edit.setText("")
+            self.type_label.setText("No cue selected")
+            self.file_label.setText("—")
+            self.media_label.setText("—")
+            self._update_visibility()
+            return
+        timed = cue.cue_type.is_timed
+        self.name_edit.setText(cue.name)
+        self.type_label.setText(cue.cue_type.label)
+        if cue.media_path:
+            missing = "  ⚠ MISSING" if cue.media_missing else ""
+            self.file_label.setText(f"{Path(cue.media_path).name}{missing}")
+            self.file_label.setToolTip(cue.media_path)
+        else:
+            self.file_label.setText("—")
+            self.file_label.setToolTip("")
+        dur = cue.media.duration
+        self.media_label.setText(
+            ((f"{format_timecode(dur)} · " if dur else "") + cue.media.summary()) if cue.is_media else "—"
+        )
+        max_t = dur if (timed and dur) else 86400.0
+        for spin in (self.trim_in, self.trim_out):
+            spin.setMaximum(max_t)
+        self.trim_in.setValue(cue.trim.in_point)
+        self.trim_out.setValue(cue.trim.out_point or 0.0)
+        self._update_tc_labels()
+        self.hold.setValue(cue.hold_duration)
+        self.speed.setValue(cue.speed * 100)
+        self.pitch.setChecked(cue.pitch_correction)
+        t = cue.transition
+        self.in_type.setCurrentIndex(self.in_type.findData(t.type.value))
+        self.out_type.setCurrentIndex(self.out_type.findData(t.out_type.value))
+        self.fade_in.setValue(t.fade_in)
+        self.fade_out.setValue(t.fade_out)
+        self.volume.setValue(round(cue.volume * 100))
+        self.volume_label.setText(f"{round(cue.volume * 100)}%")
+        self.opacity.setValue(round(cue.opacity * 100))
+        self.opacity_label.setText(f"{round(cue.opacity * 100)}%")
+        self.follow_combo.setCurrentIndex(self.follow_combo.findData(cue.follow_action.value))
+        self.loop_count.setValue(cue.loop_count or 0)
+        self.loop_then.setCurrentIndex(self.loop_then.findData(cue.loop_then.value))
+        self._populate_goto(cue)
+        self._update_visibility()
+
+    def _populate_goto(self, cue: Cue) -> None:
+        self.goto_combo.clear()
+        self.goto_combo.addItem("— choose a cue —", None)
+        if self._cues is not None:
+            for target in self._cues.playable_cues():
+                n = self._cues.number_of(target.id)
+                suffix = "  (this cue)" if target is cue else ""
+                self.goto_combo.addItem(f"{n}. {target.name}{suffix}", target.id)
+        idx = self.goto_combo.findData(cue.goto_target) if cue.goto_target else 0
+        self.goto_combo.setCurrentIndex(max(0, idx))
+
+    def _update_visibility(self) -> None:
+        cue = self._cue
+        sep = cue is not None and cue.cue_type is CueType.SEPARATOR
+        timed = cue is not None and cue.cue_type.is_timed
+        media = cue is not None and cue.is_media
+        playable = cue is not None and not sep
+        follow = self._follow()
+        loop_rows = timed and follow is FollowAction.LOOP
+        finite = loop_rows and self.loop_count.value() > 0
+        goto = playable and (follow is FollowAction.GOTO or (finite and self._then() is FollowAction.GOTO))
+        self._rows({
+            self.thumb: playable,
+            self.file_label: media,
+            self.media_label: media,
+            self.trim_in: timed,
+            self.trim_out: timed,
+            self.hold: playable and not timed,
+            self.speed: timed,
+            self.in_type: playable and cue.cue_type is not CueType.PAUSE if cue else False,
+            self.out_type: media,
+            self.volume: timed,
+            self.opacity: cue is not None and cue.cue_type.is_visual,
+            self.follow_combo: playable,
+            self.loop_count: loop_rows,
+            self.loop_then: finite,
+            self.goto_combo: goto,
+        })
 
     def _update_tc_labels(self) -> None:
         self.trim_in_tc.setText(format_timecode(self.trim_in.value()))
@@ -314,11 +515,19 @@ class InspectorPanel(QGroupBox):
         self._cue.hold_duration = value
         self._emit()
 
+    def _apply_speed(self, *_args) -> None:
+        if self._loading or self._cue is None:
+            return
+        self._cue.speed = self.speed.value() / 100.0
+        self._cue.pitch_correction = self.pitch.isChecked()
+        self._emit()
+
     def _apply_transition(self, *_args) -> None:
         if self._loading or self._cue is None:
             return
         self._cue.transition = Transition(
-            self.transition_combo.currentData(), self.fade_in.value(), self.fade_out.value()
+            TransitionType(self.in_type.currentData()), self.fade_in.value(), self.fade_out.value(),
+            TransitionType(self.out_type.currentData()),
         )
         self._emit()
 
@@ -337,9 +546,17 @@ class InspectorPanel(QGroupBox):
         self._emit()
 
     def _apply_follow(self, *_args) -> None:
+        self._update_visibility()
         if self._loading or self._cue is None:
             return
-        self._cue.follow_action = self.follow_combo.currentData()
+        shown = [w for w in (self.loop_count, self.loop_then, self.goto_combo) if self.form.isRowVisible(w)]
+        if shown:
+            self.revealRequested.emit(self.follow_combo, shown[-1])
+        cue = self._cue
+        cue.follow_action = self._follow()
+        cue.loop_count = self.loop_count.value() or None
+        cue.loop_then = self._then()
+        cue.goto_target = self.goto_combo.currentData()
         self._emit()
 
 
@@ -350,7 +567,7 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(__app_name__)
-        self.resize(1480, 920)
+        self.resize(1520, 940)
         self.setMinimumSize(1100, 700)
 
         self.show_doc = Show()
@@ -362,22 +579,37 @@ class MainWindow(QMainWindow):
         self._pool = QThreadPool.globalInstance()
         self._ffprobe_warned = False
         self._remaining_state = ""
+        self._armed: tuple[str, float] | None = None  # (cue id, fraction) when scrubbing an idle cue
+        self._scrubbing = False
+        self._scrub_duration: float | None = None
+        self._last_seek = 0.0
+        self._last_preview = 0.0
+        self._preview_idle_done = False
+        self._last_status = PlaybackStatus()
 
         self.engine = PlaybackEngine(self)
         self.output = OutputWindow(self.engine)
+        self.thumbs = ThumbnailManager(self)
 
         self._build_actions()
         self._build_menus()
         self._build_ui()
         self._connect_engine()
 
-        self.output.addActions(self._transport_actions)
+        # Files dropped anywhere on the console (toolbar, headers, preview, inspector)
+        # are appended to the cue list; the table itself inserts at the drop row.
+        self.setAcceptDrops(True)
+        self._keys = TransportKeyFilter(self)
+        QApplication.instance().installEventFilter(self._keys)
         self.output.show_windowed()
 
         self._preview_timer = QTimer(self)
         self._preview_timer.setInterval(1000 // PREVIEW_FPS)
         self._preview_timer.timeout.connect(self._update_preview)
         self._preview_timer.start()
+        self._info_timer = QTimer(self)
+        self._info_timer.setInterval(500)
+        self._info_timer.timeout.connect(self._update_media_info)
 
         app = QGuiApplication.instance()
         app.screenAdded.connect(self._rebuild_output_selector)
@@ -386,21 +618,22 @@ class MainWindow(QMainWindow):
 
         self._set_show(Show(), None)
         self._on_status(PlaybackStatus())
+        if is_elevated():
+            log.warning("Running elevated: Windows blocks drag & drop from non-elevated Explorer")
+            self.drop_hint.setText("⚠ Running as Administrator — Windows blocks drag & drop from Explorer. "
+                                   "Restart CuePlayback normally, or use ＋ Media.")
+            self.drop_hint.setStyleSheet(f"color: {styles.WARN};")
         if not self.engine.available:
             self.statusBar().showMessage("Playback disabled: libmpv not found — see the banner above.")
         else:
             self.statusBar().showMessage(f"Video engine ready · libmpv: {self.engine.libmpv_status.library_path}", 8000)
 
     # ================================================================ actions
-    def _action(self, text: str, slot, shortcut=None, *, app_wide: bool = False, tip: str = "") -> QAction:
-        act = QAction(text, self)
+    def _action(self, text: str, slot, key_hint: str = "", *, shortcut=None, tip: str = "") -> QAction:
+        # Transport keys are handled by TransportKeyFilter; the hint is only shown in menus.
+        act = QAction(f"{text}\t{key_hint}" if key_hint else text, self)
         if shortcut is not None:
-            if isinstance(shortcut, (list, tuple)):
-                act.setShortcuts([QKeySequence(s) for s in shortcut])
-            else:
-                act.setShortcut(QKeySequence(shortcut))
-        if app_wide:
-            act.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
+            act.setShortcut(shortcut)
         if tip:
             act.setToolTip(tip)
             act.setStatusTip(tip)
@@ -408,45 +641,54 @@ class MainWindow(QMainWindow):
         return act
 
     def _build_actions(self) -> None:
+        from PySide6.QtGui import QKeySequence  # noqa: PLC0415
+
         K = QKeySequence.StandardKey
-        self.act_new = self._action("&New Show", self.new_show, K.New)
-        self.act_open = self._action("&Open Show…", self.open_show_dialog, K.Open)
-        self.act_save = self._action("&Save", self.save_show, K.Save)
-        self.act_save_as = self._action("Save &As…", self.save_show_as, K.SaveAs)
-        self.act_quit = self._action("&Quit", self.close, K.Quit)
+        self.act_new = self._action("&New Show", self.new_show, shortcut=K.New)
+        self.act_open = self._action("&Open Show…", self.open_show_dialog, shortcut=K.Open)
+        self.act_save = self._action("&Save", self.save_show, shortcut=K.Save)
+        self.act_save_as = self._action("Save &As…", self.save_show_as, shortcut=K.SaveAs)
+        self.act_quit = self._action("&Quit", self.close, shortcut=K.Quit)
 
-        self.act_add_media = self._action("Add &Media…", self.add_media_dialog, "Ctrl+I")
-        self.act_add_blackout = self._action("Add &Blackout Cue", self.add_blackout, "Ctrl+B")
-        self.act_add_pause = self._action("Add &Pause Cue", self.add_pause, "Ctrl+Shift+P")
-        self.act_remove = self._action("&Remove Selected Cues", self.remove_selected)
+        self.act_add_media = self._action("Add &Media…", self.add_media_dialog, shortcut="Ctrl+I")
+        self.act_add_blackout = self._action("Add &Blackout Cue", self.add_blackout, shortcut="Ctrl+B")
+        self.act_add_pause = self._action("Add &Pause Cue", self.add_pause, shortcut="Ctrl+Shift+P")
+        self.act_add_separator = self._action("Add &Separator / Section…", self.add_separator, shortcut="Ctrl+Shift+S")
+        self.act_remove = self._action("&Remove Selected Cues", self.remove_selected, "Del")
 
-        self.act_go = self._action("GO", self.go, Qt.Key.Key_Space, app_wide=True, tip="Fire the standby cue (Space)")
-        self.act_stop = self._action("STOP", self.stop, Qt.Key.Key_Escape, app_wide=True,
-                                     tip="Fade out using the cue's fade-out (Esc). Press twice to cut.")
-        self.act_pause = self._action("PAUSE / RESUME", self.toggle_pause, "P", app_wide=True, tip="Pause / resume (P)")
-        self.act_prev = self._action("PREVIOUS CUE", self.previous_cue, Qt.Key.Key_PageUp, app_wide=True,
-                                     tip="Move standby to previous cue (Page Up)")
-        self.act_next = self._action("NEXT CUE", self.next_cue, Qt.Key.Key_PageDown, app_wide=True,
-                                     tip="Move standby to next cue (Page Down)")
-        self.act_panic = self._action("PANIC / FADE TO BLACK", self.panic, ["F12", "Shift+Esc"], app_wide=True,
-                                      tip="Fade output and audio to black (F12). Press twice to cut.")
-        self._transport_actions = [self.act_go, self.act_stop, self.act_pause, self.act_prev, self.act_next, self.act_panic]
-        self.addActions(self._transport_actions)
+        self.act_go = self._action("GO (fire standby cue)", self.go, "Enter",
+                                   tip="Fire the standby cue (Enter)")
+        self.act_play_pause = self._action("Play / Pause", self.play_pause, "Space",
+                                           tip="Pause/resume the cue on air, or play the selected cue (Space)")
+        self.act_stop = self._action("STOP", self.stop, "Esc",
+                                     tip="Take the cue out with its Out transition (Esc). Press twice to cut.")
+        self.act_prev = self._action("Previous Cue", self.previous_cue, "PgUp",
+                                     tip="Move standby to the previous cue (Page Up)")
+        self.act_next = self._action("Next Cue", self.next_cue, "PgDn",
+                                     tip="Move standby to the next cue (Page Down)")
+        self.act_panic = self._action("PANIC / Fade to Black", self.panic, "F12",
+                                      tip="Fade output and audio to black (F12 / Shift+Esc). Press twice to cut.")
 
-        self.act_output_windowed = self._action("Windowed Test Mode", lambda: self._assign_output(None))
         self.act_output_show = self._action("Bring Output Window to Front", self._raise_output)
+        self.act_test_card = self._action("Show &Test Card", self.toggle_test_card, shortcut="Ctrl+T")
+        self.act_test_card.setCheckable(True)
+        self.act_test_card_settings = self._action("Test Card &Settings…", self.edit_test_card)
 
     def _build_menus(self) -> None:
         mb = self.menuBar()
-        m = mb.addMenu("&File")
-        for a in (self.act_new, self.act_open, None, self.act_save, self.act_save_as, None, self.act_quit):
-            m.addSeparator() if a is None else m.addAction(a)
-        m = mb.addMenu("&Edit")
-        for a in (self.act_add_media, self.act_add_blackout, self.act_add_pause, None, self.act_remove):
-            m.addSeparator() if a is None else m.addAction(a)
-        m = mb.addMenu("&Playback")
-        for a in (self.act_go, self.act_pause, self.act_stop, None, self.act_prev, self.act_next, None, self.act_panic):
-            m.addSeparator() if a is None else m.addAction(a)
+
+        def fill(menu: QMenu, items) -> None:
+            for a in items:
+                if a is None:
+                    menu.addSeparator()
+                else:
+                    menu.addAction(a)
+
+        fill(mb.addMenu("&File"), (self.act_new, self.act_open, None, self.act_save, self.act_save_as, None, self.act_quit))
+        fill(mb.addMenu("&Edit"), (self.act_add_media, self.act_add_blackout, self.act_add_pause,
+                                   self.act_add_separator, None, self.act_remove))
+        fill(mb.addMenu("&Playback"), (self.act_go, self.act_play_pause, self.act_stop, None,
+                                       self.act_prev, self.act_next, None, self.act_panic))
         self.output_menu = mb.addMenu("&Output")
         self.output_menu.aboutToShow.connect(self._populate_output_menu)
         m = mb.addMenu("&Help")
@@ -466,25 +708,24 @@ class MainWindow(QMainWindow):
         root.addWidget(self.banner)
         self.banner.setVisible(not self.engine.available)
 
-        # ---- cue list toolbar ----
         toolbar = QHBoxLayout()
         title = QLabel("CUE LIST")
         title.setObjectName("sectionTitle")
         toolbar.addWidget(title)
         toolbar.addSpacing(12)
         for text, act in (("＋ Media…", self.act_add_media), ("＋ Blackout", self.act_add_blackout),
-                          ("＋ Pause", self.act_add_pause), ("Remove", self.act_remove)):
+                          ("＋ Pause", self.act_add_pause), ("＋ Separator", self.act_add_separator),
+                          ("Remove", self.act_remove)):
             btn = QPushButton(text)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.clicked.connect(act.trigger)
             toolbar.addWidget(btn)
         toolbar.addStretch(1)
-        self.drop_hint = QLabel("Drag & drop MP4 · MOV · ProRes · HAP · PNG/JPG · WAV/MP3 into the list")
+        self.drop_hint = QLabel("Drag & drop MP4 · MOV · ProRes · HAP · PNG/JPG · WAV/MP3")
         self.drop_hint.setObjectName("muted")
         toolbar.addWidget(self.drop_hint)
 
-        # ---- cue table ----
-        self.table_model = CueTableModel(self.show_doc.cues, self)
+        self.table_model = CueTableModel(self.show_doc.cues, self.thumbs, self)
         self.table = CueTableView()
         self.table.setModel(self.table_model)
         self.table.filesDropped.connect(self._on_files_dropped)
@@ -500,30 +741,51 @@ class MainWindow(QMainWindow):
         left_lay.addLayout(toolbar)
         left_lay.addWidget(self.table, 1)
 
-        # ---- right column: preview + readouts + inspector ----
-        self.inspector = InspectorPanel()
+        self.inspector = InspectorPanel(self.thumbs)
         self.inspector.cueEdited.connect(self._on_cue_edited)
+        self.inspector.thumbnailRequested.connect(self._choose_thumbnail)
         inspector_scroll = QScrollArea()
         inspector_scroll.setWidgetResizable(True)
         inspector_scroll.setFrameShape(QFrame.Shape.NoFrame)
         inspector_scroll.setWidget(self.inspector)
+        self._inspector_scroll = inspector_scroll
+        self.inspector.revealRequested.connect(self._reveal_inspector_rows)
+        self.inspector.scrollToTopRequested.connect(lambda: inspector_scroll.verticalScrollBar().setValue(0))
+        self.media_info = MediaInfoPanel()
+        info_scroll = QScrollArea()
+        info_scroll.setWidgetResizable(True)
+        info_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        info_scroll.setWidget(self.media_info)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(inspector_scroll, "Cue Inspector")
+        self.tabs.addTab(info_scroll, "Media Info")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        self._info_scroll = info_scroll
+
         right = QSplitter(Qt.Orientation.Vertical)
         right.setChildrenCollapsible(False)
         right.addWidget(self._build_preview_panel())
-        right.addWidget(inspector_scroll)
+        right.addWidget(self.tabs)
         right.setStretchFactor(0, 1)
         right.setStretchFactor(1, 1)
-        right.setSizes([420, 520])
+        right.setSizes([440, 520])
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(left)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 2)
-        splitter.setSizes([880, 560])
+        splitter.setSizes([900, 580])
         root.addWidget(splitter, 1)
-
         root.addWidget(self._build_transport())
+
+    def _reveal_inspector_rows(self, top: QWidget, bottom: QWidget) -> None:
+        """Scroll newly shown Play Count / Then / Goto rows fully into view."""
+        def reveal() -> None:
+            self.inspector.layout().activate()  # rows were just un-hidden: settle geometry first
+            self._inspector_scroll.ensureWidgetVisible(top, 0, 16)
+            self._inspector_scroll.ensureWidgetVisible(bottom, 0, 16)  # the new rows win if both can't fit
+        QTimer.singleShot(0, reveal)
 
     def _build_banner(self) -> QFrame:
         frame = QFrame()
@@ -565,10 +827,16 @@ class MainWindow(QMainWindow):
         hdr.addStretch(1)
         hdr.addWidget(QLabel("Output:"))
         self.output_combo = QComboBox()
-        self.output_combo.setMinimumWidth(260)
+        self.output_combo.setMinimumWidth(240)
         self.output_combo.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.output_combo.activated.connect(self._on_output_combo)
         hdr.addWidget(self.output_combo)
+        self.card_btn = QPushButton("Test Card")
+        self.card_btn.setCheckable(True)
+        self.card_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.card_btn.setToolTip("Show the broadcast test card on the PGM output (Ctrl+T)")
+        self.card_btn.clicked.connect(self.toggle_test_card)
+        hdr.addWidget(self.card_btn)
         show_btn = QPushButton("Show")
         show_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         show_btn.setToolTip("Bring the PGM output window to the front")
@@ -603,10 +871,11 @@ class MainWindow(QMainWindow):
         w_rem, self.remaining_label = readout("REMAINING", "timecodeRemaining")
         grid.addWidget(w_el, 2, 0)
         grid.addWidget(w_rem, 2, 1, alignment=Qt.AlignmentFlag.AlignRight)
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 1000)
-        self.progress.setTextVisible(False)
-        grid.addWidget(self.progress, 3, 0, 1, 2)
+        self.scrub = ScrubBar()
+        self.scrub.seekRequested.connect(self._on_scrub)
+        self.scrub.scrubbingChanged.connect(self._on_scrubbing_changed)
+        self.scrub.dragMoved.connect(self._on_scrub_drag)
+        grid.addWidget(self.scrub, 3, 0, 1, 2)
 
         self.now_label = QLabel("—")
         self.now_label.setObjectName("nowPlaying")
@@ -630,14 +899,14 @@ class MainWindow(QMainWindow):
         def button(act: QAction, text: str, name: str = "transportButton") -> QPushButton:
             b = QPushButton(text)
             b.setObjectName(name)
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Space must always mean GO
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # keyboard transport never "clicks" a button
             b.setToolTip(act.toolTip())
             b.clicked.connect(act.trigger)
             return b
 
         self.btn_prev = button(self.act_prev, "◀◀  PREV")
         self.btn_go = button(self.act_go, "GO", "goButton")
-        self.btn_pause = button(self.act_pause, "❚❚  PAUSE")
+        self.btn_pause = button(self.act_play_pause, "▶ ❚❚  PLAY / PAUSE")
         self.btn_stop = button(self.act_stop, "■  STOP")
         self.btn_next = button(self.act_next, "NEXT  ▶▶")
         self.btn_panic = button(self.act_panic, "PANIC / FADE TO BLACK", "panicButton")
@@ -648,7 +917,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.btn_next)
         lay.addSpacing(24)
         lay.addWidget(self.btn_panic, 1)
-        hint = QLabel("Space GO · Esc STOP · P PAUSE · PgUp/PgDn PREV/NEXT · F12 PANIC")
+        hint = QLabel("Enter GO · Space PLAY/PAUSE · Esc STOP · PgUp/PgDn PREV/NEXT · F12 PANIC")
         hint.setObjectName("muted")
         hint.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         outer = QWidget()
@@ -668,34 +937,52 @@ class MainWindow(QMainWindow):
         e.autoContinue.connect(self._on_auto_continue)
         e.errorOccurred.connect(self._on_engine_error)
 
+    def _set_text(self, label: QLabel, text: str) -> None:
+        if label.text() != text:
+            label.setText(text)
+
+    def _selected_cue(self) -> Cue | None:
+        rows = self.table.selected_rows()
+        cue = self.table_model.cue_at(rows[0]) if rows else None
+        if cue is not None and not cue.is_playable:
+            nxt = self.show_doc.cues.next_cue_after(cue.id)
+            return nxt
+        return cue
+
     def _on_status(self, st: PlaybackStatus) -> None:
+        self._last_status = st
         if st.active:
-            self.elapsed_label.setText(format_timecode(st.elapsed or 0.0))
-            if st.remaining is None:
-                self.remaining_label.setText("∞" if not st.loading else "--:--:--.--")
+            if self.scrub.dragging and st.duration:  # follow the hand, not the decoder
+                el = self.scrub.display_fraction * st.duration
+                self._set_text(self.elapsed_label, format_timecode(el))
+                self._set_text(self.remaining_label, "-" + format_timecode(st.duration - el))
             else:
-                self.remaining_label.setText("-" + format_timecode(st.remaining))
-            prog = st.progress
-            self.progress.setValue(int((prog or 0.0) * 1000))
-            self.now_label.setText(f"{st.cue_type.label.upper()}: {st.cue_name}" if st.cue_type else st.cue_name)
+                self._set_text(self.elapsed_label, format_timecode(st.elapsed or 0.0))
+                if st.remaining is None:
+                    self._set_text(self.remaining_label, "∞" if not st.loading else "--:--:--.--")
+                else:
+                    self._set_text(self.remaining_label, "-" + format_timecode(st.remaining))
+                self.scrub.set_progress(st.progress)
+            self.scrub.set_seekable(st.seekable)
+            label = f"{st.cue_type.label.upper()}: {st.cue_name}" if st.cue_type else st.cue_name
+            self._set_text(self.now_label, label)
             if st.panic:
                 state = "PANIC — FADING TO BLACK"
             elif st.loading:
                 state = "LOADING…"
             elif st.paused:
                 state = "PAUSED"
-            elif st.looping:
-                state = "PLAYING · LOOP"
             else:
                 state = "PLAYING"
+            extras = [x for x in (st.loop_label, f"{st.speed * 100:.0f}%" if st.speed != 1.0 else "") if x]
+            if extras and not st.panic:
+                state += " · " + " · ".join(extras)
         else:
-            self.elapsed_label.setText(format_timecode(0.0))
-            self.remaining_label.setText(format_timecode(0.0))
-            self.progress.setValue(0)
-            self.now_label.setText("—")
+            self._show_idle_position()
+            self._set_text(self.now_label, "—")
             state = "IDLE"
-        self.state_label.setText(state)
-        self.btn_pause.setText("▶  RESUME" if st.paused else "❚❚  PAUSE")
+        self._set_text(self.state_label, state)
+        self._set_text(self.btn_pause, "▶  RESUME" if st.paused else "▶ ❚❚  PLAY / PAUSE")
 
         rem_state = ""
         if st.active and st.remaining is not None and not st.looping:
@@ -707,6 +994,61 @@ class MainWindow(QMainWindow):
             self.remaining_label.style().unpolish(self.remaining_label)
             self.remaining_label.style().polish(self.remaining_label)
 
+    def _show_idle_position(self) -> None:
+        """Idle: the bar scrubs the selected cue to choose where it will start."""
+        cue = self._selected_cue()
+        dur = cue.duration if cue is not None else None
+        frac = self._armed[1] if (self._armed and cue is not None and self._armed[0] == cue.id) else 0.0
+        if self.scrub.dragging:
+            frac = self.scrub.display_fraction
+        if dur:
+            self._set_text(self.elapsed_label, format_timecode(frac * dur))
+            self._set_text(self.remaining_label, "-" + format_timecode((1 - frac) * dur))
+        else:
+            self._set_text(self.elapsed_label, format_timecode(0.0))
+            self._set_text(self.remaining_label, format_timecode(0.0))
+        self.scrub.set_seekable(bool(dur) and self.engine.available)
+        self.scrub.set_progress(frac)
+
+    def _on_scrub(self, fraction: float, exact: bool) -> None:
+        self._last_seek = time.monotonic()
+        if self._last_status.active:
+            self.engine.seek_fraction(fraction, exact)
+        else:
+            cue = self._selected_cue()
+            if cue is not None:
+                self._armed = (cue.id, fraction) if fraction > 0 else None
+                self._on_status(self._last_status)
+                if exact and fraction > 0:
+                    self.statusBar().showMessage(
+                        f"'{cue.name}' will start at {format_timecode(fraction * (cue.duration or 0))} "
+                        "— press Space to play it.", 5000)
+
+    def _on_scrubbing_changed(self, active: bool) -> None:
+        self._scrubbing = active
+        if active:
+            # Freeze the length once at press: the readouts then come from the cursor
+            # alone, with no libmpv property reads while dragging.
+            if self._last_status.active:
+                self._scrub_duration = self._last_status.duration
+            else:
+                cue = self._selected_cue()
+                self._scrub_duration = cue.duration if cue is not None else None
+            if self._last_status.active:
+                self.engine.set_scrubbing(True)
+        else:
+            self.engine.set_scrubbing(False)  # emits a fresh status after the exact seek
+            if not self._last_status.active:
+                self._on_status(self._last_status)
+
+    def _on_scrub_drag(self, fraction: float) -> None:
+        dur = self._scrub_duration
+        if not dur:
+            return
+        el = fraction * dur
+        self._set_text(self.elapsed_label, format_timecode(el))
+        self._set_text(self.remaining_label, "-" + format_timecode(max(0.0, dur - el)))
+
     def _on_cue_state_changed(self, cue_id: str) -> None:
         self.table_model.refresh_cue(cue_id)
 
@@ -715,23 +1057,60 @@ class MainWindow(QMainWindow):
         log.warning(message)
 
     def _on_auto_continue(self, cue_id: str) -> None:
-        nxt = self.show_doc.cues.next_cue_after(cue_id)
+        cue = self.show_doc.cues.get(cue_id)
         current = self.engine.current_cue
-        if nxt is None or current is None or current.id != cue_id:
+        if cue is None or current is None or current.id != cue_id:
             return
-        self._fire(nxt)
+        target = self.show_doc.cues.follow_target(cue)
+        if target is not None:
+            self._fire(target)
 
+    # ---------------------------------------------------------------- preview
     def _update_preview(self) -> None:
-        if not self.engine.available or not self.isVisible():
+        if not self.isVisible() or self.isMinimized():
             return
-        img: QImage = self.output.compositor.grab_preview()
+        eng = self.engine
+        card = self.output.compositor.test_card is not None
+        busy = eng.is_active or eng.is_animating or card
+        now = time.monotonic()
+        if not busy:
+            if self._preview_idle_done:
+                return  # nothing changes on air: no GPU readback at all
+            self._preview_idle_done = True  # one last grab so the monitor shows black
+        else:
+            self._preview_idle_done = False
+            recently_seeked = now - self._last_seek < 0.6
+            if eng.is_paused and not eng.is_animating and not card and not recently_seeked:
+                if now - self._last_preview < PREVIEW_PAUSED_INTERVAL_S:
+                    return
+        self._last_preview = now
+        target = self.preview.contentsRect().size()
+        dpr = self.preview.devicePixelRatioF()
+        img: QImage = self.output.compositor.grab_preview(QSize(int(target.width() * dpr), int(target.height() * dpr)))
         if img.isNull():
             return
-        target = self.preview.contentsRect().size()
-        pix = QPixmap.fromImage(
-            img.scaled(target, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        )
+        if img.width() > target.width() * dpr + 1 or img.height() > target.height() * dpr + 1:
+            img = img.scaled(target * dpr, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
+        pix = QPixmap.fromImage(img)
+        pix.setDevicePixelRatio(dpr)
         self.preview.setPixmap(pix)
+
+    def _on_tab_changed(self, index: int) -> None:
+        if self.tabs.widget(index) is self._info_scroll:
+            self._update_media_info()
+            self._info_timer.start()
+        else:
+            self._info_timer.stop()
+
+    def _update_media_info(self) -> None:
+        current = self.engine.current_cue
+        cue = current if current is not None else self._selected_cue()
+        rows = self.table.selected_rows()
+        selected = self.table_model.cue_at(rows[0]) if rows else None
+        if selected is not None and selected.is_playable and current is None:
+            cue = selected
+        stats = self.engine.live_stats(cue.id) if cue is not None else None
+        self.media_info.update_info(cue, stats, on_air=cue is not None and cue is current)
 
     # ============================================================== transport
     def go(self) -> None:
@@ -745,9 +1124,28 @@ class MainWindow(QMainWindow):
             return
         self._fire(cue)
 
+    def play_pause(self) -> None:
+        """Space: pause/resume what is on air, otherwise play the selected (or standby) cue."""
+        if self.engine.is_active:
+            self.engine.toggle_pause()
+            return
+        cue = self._selected_cue() or self.show_doc.cues.standby_cue
+        if cue is None:
+            self.statusBar().showMessage("Nothing selected to play.", 3000)
+            return
+        now = time.monotonic()
+        if now - self._last_go < GO_DEBOUNCE_S:
+            return
+        self._last_go = now
+        self._fire(cue)
+
     def _fire(self, cue: Cue) -> None:
-        nxt = self.show_doc.cues.next_cue_after(cue.id)
-        if self.engine.go(cue, nxt):
+        if not cue.is_playable:
+            return
+        start = self._armed[1] if self._armed and self._armed[0] == cue.id else 0.0
+        target = self.show_doc.cues.follow_target(cue)
+        if self.engine.go(cue, target, start_fraction=start):
+            self._armed = None
             self.show_doc.cues.advance_from(cue.id)
             self._standby_changed()
 
@@ -758,6 +1156,8 @@ class MainWindow(QMainWindow):
         self.engine.toggle_pause()
 
     def panic(self) -> None:
+        if self.output.compositor.test_card is not None:
+            self.toggle_test_card(False)
         self.engine.panic(self.show_doc.panic_fade)
 
     def previous_cue(self) -> None:
@@ -774,9 +1174,10 @@ class MainWindow(QMainWindow):
 
     def _standby_changed(self) -> None:
         self.table_model.refresh_all()
-        cue = self.show_doc.cues.standby_cue
-        idx = self.show_doc.cues.standby_index
-        self.standby_label.setText(f"NEXT: {idx + 1}. {cue.name}" if cue else "NEXT: — (end of list)")
+        cues = self.show_doc.cues
+        cue = cues.standby_cue
+        idx = cues.standby_index
+        self._set_text(self.standby_label, f"NEXT: {cues.number_of(cue.id)}. {cue.name}" if cue else "NEXT: — (end of list)")
         if idx >= 0:
             self.table.scrollTo(self.table_model.index(idx, 0))
 
@@ -793,10 +1194,15 @@ class MainWindow(QMainWindow):
     def add_media(self, paths: list[str], row: int) -> None:
         cues, skipped = [], []
         for p in paths:
-            if cue_type_for_path(p) is None or not Path(p).is_file():
-                skipped.append(Path(p).name)
-                continue
-            cues.append(Cue.from_media(p))
+            if Path(p).is_dir():  # a dropped folder: add its media (sorted), one level deep
+                p_list = sorted(str(c) for c in Path(p).iterdir() if cue_type_for_path(c) and c.is_file())
+            else:
+                p_list = [p]
+            for item in p_list:
+                if cue_type_for_path(item) is None or not Path(item).is_file():
+                    skipped.append(Path(item).name)
+                    continue
+                cues.append(Cue.from_media(item))
         if not cues:
             if skipped:
                 self.statusBar().showMessage(f"Unsupported file(s): {', '.join(skipped[:5])}", 6000)
@@ -832,13 +1238,18 @@ class MainWindow(QMainWindow):
             cue.cue_type = CueType.AUDIO
         self.table_model.refresh_cue(cue_id)
         if self.inspector.cue is cue:
-            self.inspector.set_cue(cue)
+            self.inspector.set_cue(cue, self.show_doc.cues)
 
     def add_blackout(self) -> None:
         self._insert_simple(Cue.blackout())
 
     def add_pause(self) -> None:
         self._insert_simple(Cue.pause())
+
+    def add_separator(self) -> None:
+        name, ok = QInputDialog.getText(self, "Add Separator", "Section name:", text="ACT 1")
+        if ok:
+            self._insert_simple(Cue.separator(name.strip() or "SECTION"))
 
     def _insert_simple(self, cue: Cue) -> None:
         rows = self.table_model.insert_cues(self._selected_insert_row(), [cue])
@@ -853,7 +1264,9 @@ class MainWindow(QMainWindow):
         live = self.engine.current_cue
         if live is not None and any(self.table_model.cue_at(r) is live for r in rows):
             self.statusBar().showMessage("Removed a cue that is still on air; it keeps playing until stopped.", 5000)
-        self.table_model.remove_rows(rows)
+        for cue in self.table_model.remove_rows(rows):
+            self.thumbs.forget(cue.id)
+        self.show_doc.cues.prune_goto_targets()
         self._mark_dirty()
         self._standby_changed()
         self._on_selection_changed()
@@ -873,10 +1286,40 @@ class MainWindow(QMainWindow):
 
     def _on_selection_changed(self, *_args) -> None:
         rows = self.table.selected_rows()
-        self.inspector.set_cue(self.table_model.cue_at(rows[0]) if rows else None)
+        cue = self.table_model.cue_at(rows[0]) if rows else None
+        self.inspector.set_cue(cue, self.show_doc.cues)
+        if self._armed and (cue is None or cue.id != self._armed[0]):
+            self._armed = None
+        if not self._last_status.active:
+            self._on_status(self._last_status)
+        if self._info_timer.isActive():
+            self._update_media_info()
 
     def _on_cue_edited(self, cue_id: str) -> None:
-        self.table_model.refresh_cue(cue_id)
+        self.table_model.refresh_all()  # names/numbers may appear in other rows' Goto labels
+        self._mark_dirty()
+        cue = self.show_doc.cues.get(cue_id)
+        if cue is not None and cue.cue_type is CueType.SEPARATOR:
+            self._standby_changed()
+
+    def _choose_thumbnail(self, cue_id: str) -> None:
+        cue = self.show_doc.cues.get(cue_id)
+        if cue is None:
+            return
+        start = str(Path(cue.media_path).parent) if cue.media_path else ""
+        path, _ = QFileDialog.getOpenFileName(self, f"Custom Thumbnail for '{cue.name}'", start, IMAGE_FILTER)
+        if path:
+            cue.thumbnail_path = path
+            self._thumbnail_changed(cue)
+
+    def _clear_thumbnail(self, cue: Cue) -> None:
+        cue.thumbnail_path = None
+        self._thumbnail_changed(cue)
+
+    def _thumbnail_changed(self, cue: Cue) -> None:
+        self.table_model.refresh_cue(cue.id)
+        if self.inspector.cue is cue:
+            self.inspector.set_cue(cue, self.show_doc.cues)
         self._mark_dirty()
 
     def _table_context_menu(self, pos: QPoint) -> None:
@@ -885,15 +1328,21 @@ class MainWindow(QMainWindow):
         if index.isValid():
             row = index.row()
             cue = self.table_model.cue_at(row)
-            menu.addAction("Set as Standby", lambda: self._set_standby(row))
-            fire = menu.addAction("Fire Now", lambda: cue and self._fire(cue))
-            fire.setEnabled(self.engine.available)
-            menu.addSeparator()
+            if cue is not None and cue.is_playable:
+                menu.addAction("Set as Standby", lambda: self._set_standby(row))
+                fire = menu.addAction("Play Now", lambda: self._fire(cue))
+                fire.setEnabled(self.engine.available)
+                menu.addSeparator()
+                menu.addAction("Set Custom Thumbnail…", lambda: self._choose_thumbnail(cue.id))
+                clear = menu.addAction("Clear Custom Thumbnail", lambda: self._clear_thumbnail(cue))
+                clear.setEnabled(bool(cue.thumbnail_path))
+                menu.addSeparator()
             menu.addAction(self.act_remove)
             menu.addSeparator()
         menu.addAction(self.act_add_media)
         menu.addAction(self.act_add_blackout)
         menu.addAction(self.act_add_pause)
+        menu.addAction(self.act_add_separator)
         menu.exec(self.table.viewport().mapToGlobal(pos))
 
     # ================================================================= output
@@ -933,7 +1382,7 @@ class MainWindow(QMainWindow):
                 ok = QMessageBox.question(
                     self, "Fullscreen on operator display?",
                     "Only one display is connected. Sending the PGM output fullscreen will cover "
-                    "this console (press Esc twice / F12 still work; use the Output menu to return).\n\n"
+                    "this console (Esc twice / F12 still work; use the Output menu to return).\n\n"
                     "Continue?",
                 )
                 if ok != QMessageBox.StandardButton.Yes:
@@ -949,9 +1398,10 @@ class MainWindow(QMainWindow):
     def _populate_output_menu(self) -> None:
         m = self.output_menu
         m.clear()
-        self.act_output_windowed.setCheckable(True)
-        self.act_output_windowed.setChecked(self.output.is_windowed)
-        m.addAction(self.act_output_windowed)
+        windowed = m.addAction("Windowed Test Mode")
+        windowed.setCheckable(True)
+        windowed.setChecked(self.output.is_windowed)
+        windowed.triggered.connect(lambda: self._assign_output(None))
         m.addSeparator()
         for i, screen in enumerate(QGuiApplication.screens(), start=1):
             act = m.addAction(self._screen_label(screen, i))
@@ -959,22 +1409,49 @@ class MainWindow(QMainWindow):
             act.setChecked(self.output.screen_name == screen.name())
             act.triggered.connect(lambda _c=False, n=screen.name(): self._assign_output(n))
         m.addSeparator()
+        m.addAction(self.act_test_card)
+        m.addAction(self.act_test_card_settings)
+        m.addSeparator()
         m.addAction(self.act_output_show)
 
     def _raise_output(self) -> None:
         if self.output.isMinimized():
-            self.output.showNormal() if self.output.is_windowed else self.output.showFullScreen()
+            if self.output.is_windowed:
+                self.output.showNormal()
+            else:
+                self.output.showFullScreen()
         self.output.show()
         self.output.raise_()
+
+    def toggle_test_card(self, checked: bool | None = None) -> None:
+        # Button/action signals pass their new checked state; None means "toggle".
+        on = (self.output.compositor.test_card is None) if checked is None else bool(checked)
+        self.output.compositor.set_test_card(self.show_doc.test_card if on else None)
+        self.card_btn.setChecked(on)
+        self.act_test_card.setChecked(on)
+        self._preview_idle_done = False
+        self.statusBar().showMessage("Test card ON — PGM output shows the test card." if on else "Test card off.", 4000)
+
+    def edit_test_card(self) -> None:
+        dlg = TestCardDialog(self.show_doc.test_card, self)
+        if dlg.exec():
+            self.show_doc.test_card = dlg.settings()
+            self._mark_dirty()
+            if self.output.compositor.test_card is not None:
+                self.output.compositor.set_test_card(self.show_doc.test_card)
 
     # ============================================================ show files
     def _set_show(self, show: Show, path: Path | None) -> None:
         self.engine.hard_stop()
+        if self.output.compositor.test_card is not None:
+            self.toggle_test_card(False)
         show.cues.reset_states()
         self.show_doc = show
         self.show_path = path
+        self._armed = None
+        self.thumbs.clear()
         self.table_model.set_cue_list(show.cues)
-        self.inspector.set_cue(None)
+        self.inspector.set_cue(None, show.cues)
         self._dirty = False
         self._update_title()
         self._standby_changed()
@@ -1028,8 +1505,9 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Could not open show", str(exc))
             return False
         self._set_show(show, path)
+        playable = len(show.cues.playable_cues())
         missing = sum(1 for c in show.cues if c.media_missing)
-        msg = f"Opened {path.name} — {len(show.cues)} cue(s)."
+        msg = f"Opened {path.name} — {playable} cue(s)."
         if missing:
             msg += f" ⚠ {missing} media file(s) missing."
         self.statusBar().showMessage(msg, 8000)
@@ -1101,13 +1579,36 @@ class MainWindow(QMainWindow):
             "<p>Playback powered by libmpv. UI by Qt (PySide6).</p>",
         )
 
+    # ============================================================ drag & drop
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if local_paths(event.mimeData()):
+            event.setDropAction(external_drop_action(event))
+            event.accept()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths = local_paths(event.mimeData())
+        if not paths:
+            event.ignore()
+            return
+        event.setDropAction(external_drop_action(event))  # never "move": Explorer would delete the files
+        event.accept()
+        self._on_files_dropped(paths, len(self.show_doc.cues))
+
     # ================================================================ closing
-    def closeEvent(self, event: QCloseEvent) -> None:
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         if not self._confirm_discard():
             event.ignore()
             return
+        QApplication.instance().removeEventFilter(self._keys)
         self._preview_timer.stop()
+        self._info_timer.stop()
         self.engine.hard_stop()
+        self.output.compositor.set_test_card(None)
         self.output.compositor.release()
         self.engine.shutdown()
         self.output.allow_close()

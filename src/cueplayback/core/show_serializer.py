@@ -14,12 +14,15 @@ from pathlib import Path
 from typing import Any
 
 from cueplayback import __version__
-from cueplayback.core.cue_model import Cue, CueList, Show
+from cueplayback.core.cue_model import Cue, CueList, Show, TestCardSettings
+
+_PATH_FIELDS = ("media_path", "thumbnail_path")
 
 FILE_EXTENSION = ".cueplay"
 FILE_FILTER = f"CuePlayback Show (*{FILE_EXTENSION})"
 FORMAT_ID = "cueplayback-show"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2  # v2 (Phase 2) adds speed, loops, goto, in/out transitions,
+#                     separators, thumbnails and test card settings. v1 files still load.
 
 
 class ShowFileError(Exception):
@@ -38,10 +41,12 @@ def show_to_dict(show: Show, show_path: str | Path | None = None) -> dict[str, A
     cues = []
     for cue in show.cues:
         entry = cue.to_dict()
-        if cue.media_path:
-            absolute = str(Path(cue.media_path).resolve()) if Path(cue.media_path).is_absolute() else cue.media_path
-            entry["media_path"] = absolute
-            entry["media_path_relative"] = _relative_to(absolute, base_dir) if base_dir else None
+        for key in _PATH_FIELDS:
+            value = entry.get(key)
+            if value:
+                absolute = str(Path(value).resolve()) if Path(value).is_absolute() else value
+                entry[key] = absolute
+                entry[f"{key}_relative"] = _relative_to(absolute, base_dir) if base_dir else None
         cues.append(entry)
     return {
         "format": FORMAT_ID,
@@ -53,14 +58,15 @@ def show_to_dict(show: Show, show_path: str | Path | None = None) -> dict[str, A
             "output_screen": show.output_screen,
             "notes": show.notes,
             "standby_index": show.cues.standby_index,
+            "test_card": show.test_card.to_dict(),
         },
         "cues": cues,
     }
 
 
-def _resolve_media(entry: dict[str, Any], base_dir: Path | None) -> str | None:
-    absolute = entry.get("media_path")
-    relative = entry.get("media_path_relative")
+def _resolve_path(entry: dict[str, Any], key: str, base_dir: Path | None) -> str | None:
+    absolute = entry.get(key)
+    relative = entry.get(f"{key}_relative")
     if absolute and Path(absolute).exists():
         return absolute
     if relative and base_dir is not None:
@@ -94,14 +100,17 @@ def show_from_dict(data: Any, show_path: str | Path | None = None) -> Show:
             cue = Cue.from_dict(entry)
         except ValueError as exc:
             raise ShowFileError(f"Cue {i} is invalid: {exc}") from exc
-        if cue.media_path or (isinstance(entry, dict) and entry.get("media_path_relative")):
-            cue.media_path = _resolve_media(entry, base_dir)
+        if cue.media_path or entry.get("media_path_relative"):
+            cue.media_path = _resolve_path(entry, "media_path", base_dir)
+        if cue.thumbnail_path or entry.get("thumbnail_path_relative"):
+            cue.thumbnail_path = _resolve_path(entry, "thumbnail_path", base_dir)
         if cue.id in seen_ids:  # duplicated ids (hand-edited file) -> regenerate
             cue.id = uuid.uuid4().hex
         seen_ids.add(cue.id)
         cues.append(cue)
 
     cue_list = CueList(cues)
+    cue_list.prune_goto_targets()
     standby = meta.get("standby_index", 0)
     if isinstance(standby, int):
         cue_list.set_standby(standby)
@@ -111,6 +120,7 @@ def show_from_dict(data: Any, show_path: str | Path | None = None) -> Show:
         panic_fade=meta.get("panic_fade", 1.0),
         output_screen=meta.get("output_screen") or None,
         notes=str(meta.get("notes", "")),
+        test_card=TestCardSettings.from_dict(meta.get("test_card")),
     )
 
 

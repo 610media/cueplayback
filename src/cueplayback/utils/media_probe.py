@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import subprocess
@@ -81,9 +82,29 @@ def parse_ffprobe_json(data: dict[str, Any]) -> MediaMetadata:
         profile = video.get("profile")
         if meta.video_codec == "prores" and profile:
             meta.video_codec = f"prores ({profile})"
+        meta.pix_fmt = video.get("pix_fmt") or None
+        meta.color_space = _clean(video.get("color_space"))
+        meta.color_primaries = _clean(video.get("color_primaries"))
+        meta.color_transfer = _clean(video.get("color_transfer"))
+        meta.color_range = {"tv": "limited", "pc": "full"}.get(video.get("color_range") or "")
     if audio:
         meta.audio_codec = audio.get("codec_name")
+        meta.audio_channels = _int_or_none(audio.get("channels"))
+        meta.channel_layout = audio.get("channel_layout") or None
+        meta.sample_rate = _int_or_none(audio.get("sample_rate"))
+    meta.bit_rate = _int_or_none(fmt.get("bit_rate"))
     return meta
+
+
+def _clean(value: Any) -> str | None:
+    return value if value and value not in ("unknown", "reserved") else None
+
+
+def _int_or_none(value: Any) -> int | None:
+    try:
+        return int(value) if value not in (None, "", "N/A") else None
+    except (TypeError, ValueError):
+        return None
 
 
 def probe_media(path: str | Path, ffprobe: str | Path | None = None) -> MediaMetadata:
@@ -119,3 +140,59 @@ def probe_media_safe(path: str | Path) -> MediaMetadata | None:
     except MediaProbeError as exc:
         log.warning("%s", exc)
         return None
+
+
+# --------------------------------------------------------------------------- #
+# Thumbnails
+# --------------------------------------------------------------------------- #
+THUMB_W, THUMB_H = 160, 90
+
+
+@lru_cache(maxsize=1)
+def find_ffmpeg() -> Path | None:
+    return find_executable("ffmpeg")
+
+
+def thumbnail_cache_key(path: str | Path, at_seconds: float) -> str:
+    """Stable cache key: changes when the file is replaced or the frame time changes."""
+    p = Path(path)
+    try:
+        st = p.stat()
+        stamp = f"{st.st_size}-{int(st.st_mtime)}"
+    except OSError:
+        stamp = "missing"
+    raw = f"{p.resolve()}|{stamp}|{at_seconds:.2f}|{THUMB_W}x{THUMB_H}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def generate_thumbnail(
+    path: str | Path, out_path: str | Path, at_seconds: float = 0.0, ffmpeg: str | Path | None = None
+) -> Path:
+    """Write a letterboxed 160x90 JPEG of ``path`` at ``at_seconds`` using FFmpeg.
+
+    Runs single-threaded at below-normal priority so it never competes with playback.
+    """
+    exe = ffmpeg or find_ffmpeg()
+    if exe is None:
+        raise MediaProbeError("ffmpeg not found (needed for video thumbnails)")
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    vf = (
+        f"scale={THUMB_W}:{THUMB_H}:force_original_aspect_ratio=decrease,"
+        f"pad={THUMB_W}:{THUMB_H}:(ow-iw)/2:(oh-ih)/2:color=black"
+    )
+    cmd = [str(exe), "-v", "error", "-threads", "1"]
+    if at_seconds > 0:
+        cmd += ["-ss", f"{at_seconds:.3f}"]
+    cmd += ["-i", str(path), "-frames:v", "1", "-vf", vf, "-q:v", "5", "-y", str(out_path)]
+    flags = 0
+    if sys.platform.startswith("win"):
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=PROBE_TIMEOUT_S, check=False, creationflags=flags)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise MediaProbeError(f"thumbnail failed for {path}: {exc}") from exc
+    if proc.returncode != 0 or not out_path.exists():
+        msg = proc.stderr.decode("utf-8", "replace").strip()[:300]
+        raise MediaProbeError(f"thumbnail failed for {path}: {msg}")
+    return out_path
