@@ -1,0 +1,6 @@
+# Runtime
+PySide6>=6.6          # tested with 6.12.1
+python-mpv>=1.0.7     # tested with 1.0.8 (needs the native libmpv in assets/bin/)
+
+# Development / tests
+pytest>=8.0           # tested with 9.2.0

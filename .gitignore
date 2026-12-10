@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Native binaries (libmpv-2.dll / libmpv.dylib / ffprobe) are supplied locally, never committed
+assets/bin/
+
+# Build output (PyInstaller etc.)
+build/
+dist/
+*.spec.bak
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

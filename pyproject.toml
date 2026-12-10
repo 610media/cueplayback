@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cueplayback"
+version = "0.1.0"
+description = "CuePlayback — cross-platform live-event media & video cue playback (cueplayback.net)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary" }
+authors = [{ name = "CuePlayback" }]
+keywords = ["video", "playback", "live events", "cue", "mpv", "show control"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Environment :: X11 Applications :: Qt",
+    "Topic :: Multimedia :: Video :: Display",
+]
+dependencies = [
+    "PySide6>=6.6",
+    "python-mpv>=1.0.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.urls]
+Homepage = "https://cueplayback.net"
+
+[project.gui-scripts]
+cueplayback = "cueplayback.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
