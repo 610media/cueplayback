@@ -14,6 +14,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
+from cueplayback.core.decklink import DeckLinkConfig
+
 MIN_FADE_SECONDS = 0.0
 MAX_FADE_SECONDS = 10.0
 MIN_SPEED = 0.1
@@ -304,6 +306,50 @@ class AudioTrackInfo:
 
 
 @dataclass
+class SubtitleTrackInfo:
+    """One embedded subtitle stream. ``index`` is mpv's 1-based subtitle track id (sid)."""
+
+    index: int
+    codec: str | None = None
+    language: str | None = None
+    title: str | None = None
+    forced: bool = False
+
+    @property
+    def label(self) -> str:
+        name = self.title or (self.language.upper() if self.language else "") or f"Subtitle {self.index}"
+        bits = [f"{self.index}. {name}"]
+        if self.language and self.title:
+            bits.append(self.language)
+        if self.codec:
+            bits.append(self.codec)
+        if self.forced:
+            bits.append("forced")
+        return " · ".join(bits)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"index": self.index, "codec": self.codec, "language": self.language, "title": self.title,
+                "forced": self.forced}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "SubtitleTrackInfo | None":
+        if not isinstance(data, dict):
+            return None
+        index = _opt_int(data.get("index"))
+        if index is None or index < 1:
+            return None
+
+        def _s(key: str) -> str | None:
+            v = data.get(key)
+            return str(v) if v else None
+
+        return cls(index, _s("codec"), _s("language"), _s("title"), bool(data.get("forced", False)))
+
+
+SUBTITLE_EXTENSIONS = frozenset({".srt", ".ass", ".ssa", ".vtt", ".sub"})
+
+
+@dataclass
 class MediaMetadata:
     """Technical metadata extracted from a media file (see utils.media_probe)."""
 
@@ -327,6 +373,8 @@ class MediaMetadata:
     bit_rate: int | None = None
     # Phase 3: every embedded audio stream, in mpv aid order
     audio_tracks: list[AudioTrackInfo] = field(default_factory=list)
+    # Phase 4: embedded subtitle streams, in mpv sid order
+    subtitle_tracks: list[SubtitleTrackInfo] = field(default_factory=list)
 
     @property
     def resolution(self) -> str:
@@ -386,6 +434,7 @@ class MediaMetadata:
             "sample_rate": self.sample_rate,
             "bit_rate": self.bit_rate,
             "audio_tracks": [t.to_dict() for t in self.audio_tracks],
+            "subtitle_tracks": [t.to_dict() for t in self.subtitle_tracks],
         }
 
     @classmethod
@@ -416,6 +465,8 @@ class MediaMetadata:
             bit_rate=_opt_int(data.get("bit_rate")),
             audio_tracks=[t for t in (AudioTrackInfo.from_dict(x) for x in (data.get("audio_tracks") or [])
                                       if isinstance(data.get("audio_tracks"), list)) if t],
+            subtitle_tracks=[t for t in (SubtitleTrackInfo.from_dict(x) for x in (data.get("subtitle_tracks") or [])
+                                         if isinstance(data.get("subtitle_tracks"), list)) if t],
         )
 
 
@@ -741,6 +792,10 @@ class Cue:
     link_next: bool = False  # GO also fires the next playable cue, started in sync
     audio_tracks: list[AudioTrackSetting] = field(default_factory=list)  # [] = default track
     audio_device: str | None = None  # mpv audio-device name; None = group / system default
+    # Phase 4
+    subtitles_enabled: bool = False
+    subtitle_track: int | None = None  # embedded sid; None = first / default track
+    subtitle_file: str | None = None  # external .srt / .ass (takes precedence over embedded)
     state: CueState = field(default=CueState.IDLE, compare=False, repr=False)
 
     def __setattr__(self, name: str, value: Any) -> None:
@@ -759,12 +814,15 @@ class Cue:
             value = FollowAction(value)
             if value is FollowAction.LOOP:
                 value = FollowAction.STOP
-        elif name in ("goto_target", "thumbnail_path", "output_override", "audio_device"):
+        elif name in ("goto_target", "thumbnail_path", "output_override", "audio_device", "subtitle_file"):
             value = str(value) if value else None
         elif name == "group":
             value = int(clamp(_opt_int(value) or 1, 1, MAX_GROUPS))
-        elif name == "link_next":
+        elif name in ("link_next", "subtitles_enabled"):
             value = bool(value)
+        elif name == "subtitle_track":
+            track = _opt_int(value)
+            value = track if track is not None and track >= 1 else None
         elif name == "audio_tracks":
             value = _normalise_tracks(value)
         elif name == "cue_type":
@@ -924,6 +982,24 @@ class Cue:
         self.audio_tracks = [AudioTrackSetting(t.index, enabled=(i == 0))
                              for i, t in enumerate(self.media.audio_tracks)]
 
+    # ---- subtitles -------------------------------------------------------- #
+    def subtitle_plan(self) -> tuple[str, str | None]:
+        """``(sid, external_file)`` for libmpv.
+
+        ``sid`` is ``"no"`` (off), ``"auto"`` (default embedded track), a track
+        number, or ``"external"`` when ``external_file`` should be loaded and shown.
+        """
+        if not self.subtitles_enabled or not self.cue_type.is_visual:
+            return "no", None
+        if self.subtitle_file:
+            return "external", self.subtitle_file
+        if self.subtitle_track is not None:
+            return str(self.subtitle_track), None
+        # mpv's "auto" skips tracks without a default / forced flag: pick the first one.
+        if self.media.subtitle_tracks:
+            return str(self.media.subtitle_tracks[0].index), None
+        return "auto", None
+
     # ---- state machine ---------------------------------------------------- #
     def can_transition_to(self, new_state: CueState) -> bool:
         return new_state is self.state or new_state in _ALLOWED_TRANSITIONS[self.state]
@@ -967,6 +1043,9 @@ class Cue:
             "link_next": self.link_next,
             "audio_tracks": [t.to_dict() for t in self.audio_tracks],
             "audio_device": self.audio_device,
+            "subtitles_enabled": self.subtitles_enabled,
+            "subtitle_track": self.subtitle_track,
+            "subtitle_file": self.subtitle_file,
         }
 
     @classmethod
@@ -1008,6 +1087,9 @@ class Cue:
             link_next=data.get("link_next", False),
             audio_tracks=data.get("audio_tracks") or [],
             audio_device=data.get("audio_device"),
+            subtitles_enabled=data.get("subtitles_enabled", False),
+            subtitle_track=data.get("subtitle_track"),
+            subtitle_file=data.get("subtitle_file"),
         )
 
 
@@ -1288,6 +1370,7 @@ class OutputConfig:
     name: str = "Main Output"
     screen_name: str | None = None  # QScreen name; None = windowed test mode
     test_card: bool = False
+    decklink: DeckLinkConfig = field(default_factory=DeckLinkConfig)  # Phase 4 SDI playout
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name in ("id", "name"):
@@ -1296,16 +1379,22 @@ class OutputConfig:
             value = str(value) if value else None
         elif name == "test_card":
             value = bool(value)
+        elif name == "decklink" and not isinstance(value, DeckLinkConfig):
+            value = DeckLinkConfig.from_dict(value)
         super().__setattr__(name, value)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"id": self.id, "name": self.name, "screen_name": self.screen_name, "test_card": self.test_card}
+        d = {"id": self.id, "name": self.name, "screen_name": self.screen_name, "test_card": self.test_card}
+        if self.decklink.enabled or self.decklink.device:
+            d["decklink"] = self.decklink.to_dict()
+        return d
 
     @classmethod
     def from_dict(cls, data: Any) -> "OutputConfig | None":
         if not isinstance(data, dict) or not data.get("id"):
             return None
-        return cls(data["id"], data.get("name") or "Output", data.get("screen_name"), data.get("test_card", False))
+        return cls(data["id"], data.get("name") or "Output", data.get("screen_name"), data.get("test_card", False),
+                   DeckLinkConfig.from_dict(data.get("decklink")))
 
 
 @dataclass
@@ -1346,6 +1435,8 @@ class Show:
     canvas_height: int = 1080
     canvas_slices: list[CanvasSlice] = field(default_factory=list)  # [] = whole canvas -> main output
     composite_output: str | None = None  # Composite target (None = main output)
+    # Phase 4: a portable bundle stores files inside its folder as relative paths only
+    portable: bool = False
 
     def __post_init__(self) -> None:
         if self.output_screen and self.main_output.screen_name is None:

@@ -43,12 +43,29 @@ Built with Python 3.11+, PySide6 (Qt 6) and libmpv (via `python-mpv`), with hard
   - **Multi-Out**: each group plays full-frame on its own output (e.g. G1 → Main LED Wall, G2 → Stage Confidence, G3 → Side IMAG).
 - **Per-cue output override**: a cue either inherits its group's output or targets a specific output directly.
 - **Multiple outputs** (up to 8), each with a friendly name (e.g. *Center LED*, *DSM Left*), its own display or a floating windowed preview, and its own test card. The confidence monitor can preview any output; its display selector assigns the previewed output.
-- **Instance name**: shown in every window title and saved in the show, with a stable id (e.g. `foh-rig`) reserved for remote control. There is no network API yet; the id is only stored for now.
+- **Instance name**: shown in every window title and saved in the show, with a stable id (e.g. `foh-rig`) that the Phase 4 REST API uses.
 - **Group strip** above the cue list (when a show has 2+ groups): one tile per group with the cue on air, its remaining time and a **■** stop button (Out transition; press again to cut), plus a filter to show one group's cues. PLAY/PAUSE, STOP and PANIC still act on every group.
 - **Linked GO**: tick *Fire with next cue* (shown as ⛓ in Follow) and GO fires the chain together. Every linked file is loaded paused and all of them start in the same engine tick once each has decoded its first frame (up to 2 s wait).
 - **Multi-track audio**: ffprobe lists every embedded audio stream (e.g. *1. Stereo Mix · stereo · eng*, *2. Click · mono*). The inspector's *Audio Tracks* table enables tracks per cue and sets per-track gain (0–200 %) and mute. One audible track uses libmpv's `aid`; several are mixed by an audio-only `lavfi-complex` graph (video is untouched). Changes apply live. *Audio Device* sends a cue (or, in the group settings, a whole group) to a specific system audio output.
 - **Laptop efficiency (lazy allocation)**: CuePlayback still starts with the same 2 libmpv players as Phase 2. Players are created only when another group goes on air, with one warm spare for an instant next GO. A group hands its players back the moment it stops, and spare players are released 3 s later. A 1-layer show never uses more than Phase 2 did. Each deck is rendered once per new frame into a shared GPU texture, and every output just samples it.
 - `.cueplay` files stay **format v2**. The Phase 3 data (groups, modes, outputs, canvas, overrides, audio tracks) is additive (`"format_revision": 3`), so Phase 2 files open as a 1-group show and Phase 2 builds can still open Phase 3 files.
+
+## Features (Phase 4)
+
+Everything in this phase is **off until you turn it on**. While off it creates no socket, timer, thread or audio player.
+
+- **Web confidence views** (Show Control → *Web Server*, Ctrl+Shift+W, or the **🌐 Web** button). A small HTTP + WebSocket server runs inside the app on the Qt event loop (no extra threads). Phones, tablets and stage monitors on the network open:
+  - `http://<this-laptop>:8770/countdown`: a large stage timer showing the cue on air, remaining time (amber under 30 s, red under 10 s), elapsed / total, a progress bar and the next cue.
+  - `http://<this-laptop>:8770/playlist`: the live, read-only cue sheet, with the live cue highlighted and standby outlined.
+  - Both pages are dark, responsive and self-contained (no internet needed), and they reconnect on their own. State is pushed at most 10 times a second and only while a browser is connected; the countdown ticks smoothly in between. The status bar shows the port and how many viewers are connected.
+- **REST API** for Companion / Stream Deck and show controllers. Read: `GET /api/status`, `GET /api/cues`. Commands (POST only): `/api/go`, `/api/stop`, `/api/pause` (toggles), `/api/panic`, `/api/cue/{number}/go`, `/api/group/{id}/stop`. Every path also works scoped to the instance id, e.g. `POST /api/foh-rig/go`, so several rigs can share one controller. Example: `curl -X POST http://192.168.1.20:8770/api/foh-rig/go`.
+  - Safety: commands need POST; a browser page from another site can't trigger them (Origin / Host checks, which also block DNS rebinding); remote control can be switched off (views stay up); an optional API key (`X-API-Key` header or `?key=`); and the server can listen on this computer only.
+- **Spoken / tone audio countdown** (Show Control → *Audio Countdown*). Announces "one minute, thirty seconds, ten, five, four, three, two, one" for the cue on air, or plays pips, on a **separate cue / comms audio device** through its own small libmpv player, never through the PGM decks. Voice clips are rendered once with the Windows speech engine (tones elsewhere). Seeks never trigger a burst of announcements, paused cues stay silent, and infinite loops are skipped. The announce points are editable.
+- **Portable bundles** (File → *Export Portable Bundle…*). Copies the show plus every media file, thumbnail and subtitle file into one folder (`<Name>/<Name>.cueplay` + `Media/`). A file used by several cues is copied once, and clashing names get ` (2)`. Bundle shows store `Media/...` relative paths only, so a copied bundle never reaches back to the original media. Copying runs in the background with progress and Cancel (partial files are removed); missing files are listed before you start.
+- **Keyboard shortcut profiles** (Show Control → *Keyboard Shortcuts…*): *Default CuePlayback* (the Phase 2 keys), *Mitti Classic* (a Mitti-style layout: Space = GO, ↑/↓ = previous / next, P = play/pause), plus your own profiles (Duplicate, then edit: two keys per command, with conflict warnings). The active profile is remembered. Menu hints and the transport hint line follow it.
+- **Subtitles per cue** (inspector → *Subtitles*): show embedded subtitle tracks (listed by ffprobe with language / title) or load an external `.srt` / `.ass` / `.ssa` / `.vtt` file. Rendered by libmpv (`sub-files` / `sid`) into the output, and toggling applies live. Subtitle files are stored with relative paths and included in bundles.
+- **Blackmagic DeckLink playout hook** (Show Control → *DeckLink Playout*): set per output (device, video mode from 720p to 2160p, 10-bit v210 / 8-bit YUV / BGRA, genlock to reference, synchronous start). When enabled, the output's composited frame is scaled to the mode's raster on the GPU and handed to a DeckLink sink. The card is driven by an optional bridge module, `cueplayback_decklink`, built against Blackmagic's Desktop Video SDK (the SDK's licence keeps it out of this repo; the interface is documented in `core/decklink.py`). Without the bridge or a card, the panel says so and outputs simply stay on screen. 10-bit falls back to 8-bit on cards without it, and genlock is ignored without a reference input.
+- **Show file**: still format v2 / revision 3. The new fields (subtitles, per-output DeckLink settings, `portable`) are optional, so Phase 3 builds still open these files.
 
 ## Setup
 
@@ -116,11 +133,18 @@ src/cueplayback/
   core/cue_model.py       Cue, Trim, Transition, FollowAction, CueState machine, CueList playhead, Show
   core/playback_engine.py per-group A/B decks, lazy player pool, linked GO, audio routing (no GL code)
   core/routing.py         Composite / Canvas / Multi-Out placement and draw lists (pure Python)
-  core/show_serializer.py .cueplay JSON save/load (atomic writes, relative paths)
+  core/show_serializer.py .cueplay JSON save/load (atomic writes, relative paths), portable bundles
+  core/web_server.py      HTTP + WebSocket server and REST API (Qt event loop, off by default)
+  core/web_assets.py      self-contained /countdown and /playlist pages
+  core/show_state.py      JSON state / cue-sheet snapshots for the web views and API
+  core/audio_countdown.py spoken / tone countdown on a separate audio device
+  core/shortcut_profiles.py keyboard shortcut profiles (QSettings)
+  core/decklink.py        DeckLink backend hook, video modes, pixel formats, graceful fallback
   ui/main_window.py       operator console, inspector, transport, preview, output routing
   ui/render_hub.py        shared GL context: renders each libmpv deck once into a texture
   ui/output_window.py     output windows + compositor (opacity / blend / canvas slicing shader)
   ui/output_manager.py    Configure Outputs dialog (instance, mode, outputs, groups, canvas)
+  ui/show_control.py      Show Control settings, Keyboard Shortcuts dialog, bundle export worker
   ui/group_strip.py       per-group status / stop tiles and cue filter
   ui/cue_table.py         cue list model/view with drag & drop, separators, thumbnails
   ui/scrub_bar.py         interactive progress / scrub bar
@@ -138,3 +162,6 @@ src/cueplayback/
 - Windowed output windows can't be closed, only minimised, because outputs must keep rendering. Use Outputs → Bring Output Windows to Front to get them back.
 - The scrub bar and the ELAPSED / REMAINING readouts follow the most recently fired group that is still on air.
 - A saved display assignment is applied only if that display is connected and more than one display is present; otherwise the output opens windowed.
+- DeckLink output needs the `cueplayback_decklink` bridge and a card. Neither is in this repository, so SDI playout itself has not been tested on hardware; the hook, settings and fallback are covered by tests. While DeckLink is enabled on an output, that output reads one frame back from the GPU per rendered frame (only then).
+- The web server speaks plain HTTP on the local network. Use the API key, or "This computer only", on networks you don't control.
+- Spoken announcements need the Windows speech engine; elsewhere the countdown uses tones.

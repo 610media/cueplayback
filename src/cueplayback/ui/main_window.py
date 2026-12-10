@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRunnable, QSettings, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QKeyCombination, QObject, QPoint, QRunnable, QSettings, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QGuiApplication,
     QImage,
     QKeyEvent,
+    QKeySequence,
     QPixmap,
     QScreen,
 )
@@ -38,6 +39,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QProgressDialog,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -73,9 +75,20 @@ from cueplayback.core.cue_model import (
     cue_type_for_path,
     format_timecode,
 )
-from cueplayback.core.cue_model import AudioTrackSetting
+from cueplayback.core.cue_model import SUBTITLE_EXTENSIONS, AudioTrackSetting
+from cueplayback.core.audio_countdown import AudioCountdown, CountdownSettings
+from cueplayback.core.decklink import DeckLinkBackend
 from cueplayback.core.playback_engine import PlaybackEngine, PlaybackStatus
-from cueplayback.core.show_serializer import FILE_EXTENSION, FILE_FILTER, ShowFileError, load_show, save_show
+from cueplayback.core.show_serializer import (
+    FILE_EXTENSION,
+    FILE_FILTER,
+    ShowFileError,
+    load_show,
+    plan_bundle,
+    save_show,
+)
+from cueplayback.core.shortcut_profiles import COMMANDS, ShortcutProfiles
+from cueplayback.core.web_server import ServerSettings, ShowControlServer
 from cueplayback.ui import styles
 from cueplayback.ui.cue_table import CueTableModel, CueTableView, external_drop_action, local_paths
 from cueplayback.ui.group_strip import GroupStrip
@@ -84,6 +97,14 @@ from cueplayback.ui.output_manager import OutputManagerDialog
 from cueplayback.ui.output_window import OutputWindow
 from cueplayback.ui.render_hub import RenderHub
 from cueplayback.ui.scrub_bar import ScrubBar
+from cueplayback.ui.show_control import (
+    BundleExportWorker,
+    ShortcutsDialog,
+    ShowControlDialog,
+    WindowController,
+    load_json_setting,
+    save_json_setting,
+)
 from cueplayback.ui.test_card import TestCardDialog
 from cueplayback.ui.thumbnails import ThumbnailManager
 from cueplayback.utils.media_probe import find_ffprobe, probe_media_safe
@@ -97,6 +118,9 @@ GO_DEBOUNCE_S = 0.25  # swallow accidental double GO
 MEDIA_FILTER = "Media files (" + " ".join(f"*{e}" for e in sorted(MEDIA_EXTENSIONS)) + ");;All files (*)"
 IMAGE_FILTER = "Images (" + " ".join(f"*{e}" for e in sorted(IMAGE_EXTENSIONS)) + ")"
 TEXT_INPUTS = (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)
+SUBTITLE_FILTER = "Subtitles (" + " ".join(f"*{e}" for e in sorted(SUBTITLE_EXTENSIONS)) + ");;All files (*)"
+KEY_WEB = "showControl/web"
+KEY_COUNTDOWN = "showControl/countdown"
 
 
 def is_elevated() -> bool:
@@ -213,30 +237,23 @@ class TransportKeyFilter(QObject):
         if active is not self.window and active not in self.window.outputs.values():
             return False
         ev: QKeyEvent = event  # type: ignore[assignment]
-        key = ev.key()
-        mods = ev.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
-        w = self.window
-        # PANIC works even while typing.
-        if key == Qt.Key.Key_F12 or (key == Qt.Key.Key_Escape and mods == Qt.KeyboardModifier.ShiftModifier):
-            if not ev.isAutoRepeat():
-                w.panic()
-            return True
-        if mods != Qt.KeyboardModifier.NoModifier or self._typing():
+        command = self.command_for(ev.key(), ev.modifiers())
+        if command is None:
             return False
-        actions = {
-            Qt.Key.Key_Space: w.play_pause,
-            Qt.Key.Key_Return: w.go,
-            Qt.Key.Key_Enter: w.go,
-            Qt.Key.Key_Escape: w.stop,
-            Qt.Key.Key_PageUp: w.previous_cue,
-            Qt.Key.Key_PageDown: w.next_cue,
-        }
-        handler = actions.get(key)
-        if handler is None:
-            return False
-        if not ev.isAutoRepeat() or key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
-            handler()
+        _label, repeats, while_typing = COMMANDS[command]
+        if not while_typing and self._typing():
+            return False  # e.g. Space must still type a space in the cue name field
+        if not ev.isAutoRepeat() or repeats:
+            getattr(self.window, command)()
         return True  # consumed: focused buttons / table never see it
+
+    def command_for(self, key: int, modifiers) -> str | None:
+        """Active shortcut profile lookup (keypad Enter and Return stay distinct keys)."""
+        if key in (Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_Meta, Qt.Key.Key_unknown):
+            return None
+        mods = Qt.KeyboardModifier(modifiers) & ~Qt.KeyboardModifier.KeypadModifier
+        text = QKeySequence(QKeyCombination(mods, Qt.Key(key))).toString(QKeySequence.SequenceFormat.PortableText)
+        return self.window.keymap.get(text)
 
 
 # --------------------------------------------------------------------------- #
@@ -366,6 +383,14 @@ class InspectorPanel(QWidget):
         self.track_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.device_combo = QComboBox()
         self.device_combo.setToolTip("System audio output for this cue (default: the group's device)")
+        # Phase 4: subtitles (embedded tracks or an external .srt / .ass file)
+        self.subs_on = QCheckBox("Show")
+        self.subs_on.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.subs_combo = QComboBox()
+        self.subs_combo.setToolTip("Embedded subtitle track, or an external subtitle file")
+        self.subs_file_btn = QPushButton("File…")
+        self.subs_file_btn.setToolTip("Load an external .srt / .ass subtitle file for this cue")
+        self.subs_file_btn.clicked.connect(self._choose_subtitle_file)
 
         form = self.form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
@@ -392,6 +417,7 @@ class InspectorPanel(QWidget):
         form.addRow("Output", self.output_combo)
         form.addRow("Audio Tracks", self.track_table)
         form.addRow("Audio Device", self.device_combo)
+        form.addRow("Subtitles", _row(self.subs_combo, self.subs_on, self.subs_file_btn))
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
         outer.addLayout(form)
@@ -417,6 +443,8 @@ class InspectorPanel(QWidget):
         self.output_combo.currentIndexChanged.connect(self._apply_routing)
         self.link_next.toggled.connect(self._apply_routing)
         self.device_combo.currentIndexChanged.connect(self._apply_routing)
+        self.subs_on.toggled.connect(self._apply_subtitles)
+        self.subs_combo.currentIndexChanged.connect(self._apply_subtitles)
         self.set_cue(None, None)
 
     @property
@@ -475,6 +503,7 @@ class InspectorPanel(QWidget):
             self.out_type, self.fade_in, self.fade_out, self.volume, self.opacity, self.follow_combo,
             self.loop_count, self.loop_then, self.goto_combo, self.thumb_btn,
             self.group_combo, self.output_combo, self.link_next, self.track_table, self.device_combo,
+            self.subs_on, self.subs_combo, self.subs_file_btn,
         )
         for w in editors:
             w.setEnabled(cue is not None)
@@ -550,6 +579,60 @@ class InspectorPanel(QWidget):
             self.device_combo.addItem(f"{cue.audio_device} (not found)", cue.audio_device)
         self.device_combo.setCurrentIndex(max(0, self.device_combo.findData(cue.audio_device)) if cue.audio_device else 0)
         self._populate_tracks(cue)
+        self._populate_subtitles(cue)
+
+    def _populate_subtitles(self, cue: Cue) -> None:
+        c = self.subs_combo
+        c.clear()
+        c.addItem("Default embedded track", None)
+        for info in cue.media.subtitle_tracks:
+            c.addItem(info.label, info.index)
+        if cue.subtitle_track is not None and c.findData(cue.subtitle_track) < 0:
+            c.addItem(f"Track {cue.subtitle_track} (not in file)", cue.subtitle_track)
+        if cue.subtitle_file:
+            missing = "" if Path(cue.subtitle_file).exists() else "  ⚠ MISSING"
+            c.addItem(f"File: {Path(cue.subtitle_file).name}{missing}", "file")
+            c.setItemData(c.count() - 1, cue.subtitle_file, Qt.ItemDataRole.ToolTipRole)
+            c.setCurrentIndex(c.count() - 1)
+        else:
+            c.setCurrentIndex(max(0, c.findData(cue.subtitle_track)) if cue.subtitle_track is not None else 0)
+        self.subs_on.setChecked(cue.subtitles_enabled)
+
+    def _apply_subtitles(self, *_args) -> None:
+        if self._loading or self._cue is None:
+            return
+        cue = self._cue
+        data = self.subs_combo.currentData()
+        cue.subtitles_enabled = self.subs_on.isChecked()
+        if data == "file":
+            pass  # keep the external file
+        else:
+            if cue.subtitle_file:  # picked an embedded track: drop the file
+                cue.subtitle_file = None
+                self._loading = True
+                try:
+                    self._populate_subtitles(cue)
+                finally:
+                    self._loading = False
+            cue.subtitle_track = data
+        self._emit()
+
+    def _choose_subtitle_file(self) -> None:
+        cue = self._cue
+        if cue is None:
+            return
+        start = str(Path(cue.subtitle_file or cue.media_path or "").parent) if (cue.subtitle_file or cue.media_path) else ""
+        path, _ = QFileDialog.getOpenFileName(self, "Subtitle File", start, SUBTITLE_FILTER)
+        if not path:
+            return
+        cue.subtitle_file = path
+        cue.subtitles_enabled = True
+        self._loading = True
+        try:
+            self._populate_subtitles(cue)
+        finally:
+            self._loading = False
+        self._emit()
 
     def _populate_tracks(self, cue: Cue) -> None:
         tracks = cue.media.audio_tracks
@@ -646,6 +729,7 @@ class InspectorPanel(QWidget):
             self.output_combo: cue is not None and cue.cue_type.is_visual and not sep,
             self.track_table: timed and media and len(cue.media.audio_tracks) > 0,
             self.device_combo: timed and media,
+            self.subs_combo: timed and media and cue.cue_type.is_visual,
         })
 
     def _update_tc_labels(self) -> None:
@@ -770,6 +854,17 @@ class MainWindow(QMainWindow):
         self._preview_idle_done = False
         self._last_status = PlaybackStatus()
         self.recent = RecentFiles()
+        # Phase 4: show control. Everything here is idle until the operator enables it.
+        self.app_settings = QSettings(__app_name__, __app_name__)
+        self.shortcuts = ShortcutProfiles(self.app_settings)
+        self.keymap: dict[str, str] = self.shortcuts.active.keymap()
+        self.web_settings = ServerSettings.from_dict(load_json_setting(self.app_settings, KEY_WEB))
+        self.web: ShowControlServer | None = None
+        self.controller = WindowController(self)
+        self.countdown_saved = CountdownSettings.from_dict(load_json_setting(self.app_settings, KEY_COUNTDOWN))
+        self.decklink = DeckLinkBackend()
+        self.countdown = AudioCountdown(self)
+        self._bundle_worker: BundleExportWorker | None = None
 
         self.engine = PlaybackEngine(self)
         self.hub = RenderHub(self.engine, self)
@@ -781,6 +876,7 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self._build_ui()
         self._connect_engine()
+        self._apply_shortcut_hints()
 
         # Files dropped anywhere on the console (toolbar, headers, preview, inspector)
         # are appended to the cue list; the table itself inserts at the drop row.
@@ -803,6 +899,10 @@ class MainWindow(QMainWindow):
 
         self._set_show(Show(), None)
         self._on_status(PlaybackStatus())
+        if self.countdown_saved.enabled:
+            self.countdown.apply(self.countdown_saved)
+        if self.web_settings.enabled:
+            self._start_web(quiet=True)
         if is_elevated():
             log.warning("Running elevated: Windows blocks drag & drop from non-elevated Explorer")
             self.drop_hint.setText("⚠ Running as Administrator — Windows blocks drag & drop from Explorer. "
@@ -871,6 +971,19 @@ class MainWindow(QMainWindow):
         self.act_test_card.setCheckable(True)
         self.act_test_card_settings = self._action("Test Card &Settings…", self.edit_test_card)
 
+        # Phase 4
+        self.act_export_bundle = self._action("Export &Portable Bundle…", self.export_bundle_dialog,
+                                              tip="Copy the show and all its media into one self-contained folder")
+        self.act_web = self._action("&Web Server (Countdown · Playlist · REST API)", self.toggle_web_server,
+                                    shortcut="Ctrl+Shift+W")
+        self.act_web.setCheckable(True)
+        self.act_copy_url = self._action("Copy Countdown URL", self.copy_countdown_url)
+        self.act_countdown = self._action("Spoken / Tone &Audio Countdown", self.toggle_audio_countdown)
+        self.act_countdown.setCheckable(True)
+        self.act_show_control = self._action("Show Control &Settings…", lambda: self.show_control_dialog(0))
+        self.act_decklink = self._action("Blackmagic &DeckLink Playout…", lambda: self.show_control_dialog(2))
+        self.act_shortcuts = self._action("&Keyboard Shortcuts…", self.shortcuts_dialog)
+
     def _build_menus(self) -> None:
         mb = self.menuBar()
 
@@ -885,13 +998,17 @@ class MainWindow(QMainWindow):
         fill(file_menu, (self.act_new, self.act_open))
         self.recent_menu = file_menu.addMenu("Open &Recent")
         self.recent_menu.aboutToShow.connect(self._populate_recent_menu)
-        fill(file_menu, (None, self.act_save, self.act_save_as, None, self.act_quit))
+        fill(file_menu, (None, self.act_save, self.act_save_as, None, self.act_export_bundle, None, self.act_quit))
         fill(mb.addMenu("&Edit"), (self.act_add_media, self.act_add_blackout, self.act_add_pause,
                                    self.act_add_separator, None, self.act_remove))
         fill(mb.addMenu("&Playback"), (self.act_go, self.act_play_pause, self.act_stop, None,
                                        self.act_prev, self.act_next, None, self.act_panic))
         self.output_menu = mb.addMenu("&Outputs")
         self.output_menu.aboutToShow.connect(self._populate_output_menu)
+        sc = mb.addMenu("Show &Control")
+        sc.aboutToShow.connect(self._sync_show_control_actions)
+        fill(sc, (self.act_web, self.act_copy_url, None, self.act_countdown, None, self.act_show_control,
+                  self.act_decklink, None, self.act_shortcuts))
         m = mb.addMenu("&Help")
         m.addAction(self._action("Video Engine (libmpv) Setup…", self.show_libmpv_help))
         m.addAction(self._action(f"About {__app_name__}", self.show_about))
@@ -922,6 +1039,13 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(act.trigger)
             toolbar.addWidget(btn)
         toolbar.addStretch(1)
+        self.web_btn = QPushButton("🌐 Web")
+        self.web_btn.setCheckable(True)
+        self.web_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.web_btn.setToolTip("Browser countdown / playlist views and REST API on the local network (Ctrl+Shift+W)")
+        self.web_btn.clicked.connect(self.toggle_web_server)
+        toolbar.addWidget(self.web_btn)
+        toolbar.addSpacing(8)
         self.drop_hint = QLabel("Drag & drop MP4 · MOV · ProRes · HAP · PNG/JPG · WAV/MP3")
         self.drop_hint.setObjectName("muted")
         toolbar.addWidget(self.drop_hint)
@@ -940,6 +1064,9 @@ class MainWindow(QMainWindow):
         left_lay = QVBoxLayout(left)
         left_lay.setContentsMargins(0, 0, 0, 0)
         left_lay.addLayout(toolbar)
+        self.web_status = QLabel("")
+        self.web_status.setObjectName("muted")
+        self.statusBar().addPermanentWidget(self.web_status)
         self.group_strip = GroupStrip()
         self.group_strip.stopRequested.connect(self.engine.stop_group)
         self.group_strip.filterChanged.connect(self.table.apply_group_filter)
@@ -1133,7 +1260,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.btn_next)
         lay.addSpacing(24)
         lay.addWidget(self.btn_panic, 1)
-        hint = QLabel("Enter GO · Space PLAY/PAUSE · Esc STOP · PgUp/PgDn PREV/NEXT · F12 PANIC")
+        hint = self.key_hint = QLabel()
         hint.setObjectName("muted")
         hint.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         outer = QWidget()
@@ -1168,6 +1295,9 @@ class MainWindow(QMainWindow):
 
     def _on_status(self, st: PlaybackStatus) -> None:
         self._last_status = st
+        self.countdown.feed(st)  # no-op unless enabled
+        if self.web is not None:
+            self.web.notify_state()  # coalesced; free when no browser is connected
         if st.active:
             if self.scrub.dragging and st.duration:  # follow the hand, not the decoder
                 el = self.scrub.display_fraction * st.duration
@@ -1267,6 +1397,7 @@ class MainWindow(QMainWindow):
         self._set_text(self.remaining_label, "-" + format_timecode(max(0.0, dur - el)))
 
     def _on_cue_state_changed(self, cue_id: str) -> None:
+        self._web_cues_changed()
         self.table_model.refresh_cue(cue_id)
 
     def _on_engine_error(self, message: str) -> None:
@@ -1355,6 +1486,10 @@ class MainWindow(QMainWindow):
         self._last_go = now
         self._fire(cue)
 
+    def fire_cue(self, cue: Cue) -> None:
+        """Fire a specific cue (REST ``/api/cue/{n}/go``); standby moves past it."""
+        self._fire(cue)
+
     def _fire(self, cue: Cue) -> None:
         if not cue.is_playable:
             return
@@ -1403,6 +1538,7 @@ class MainWindow(QMainWindow):
         if idx >= 0:
             self.table.scrollTo(self.table_model.index(idx, 0))
         self.table.apply_group_filter(self.group_strip.filter.currentData())  # rows may have changed
+        self._web_cues_changed()
 
     # ============================================================== cue edits
     def _selected_insert_row(self) -> int:
@@ -1773,6 +1909,7 @@ class MainWindow(QMainWindow):
         self._refresh_routing()
         self._sync_outputs()
         self.engine.frameDirty.emit()  # layouts changed: recomposite now
+        self._sync_decklink()
         self.statusBar().showMessage(
             f"Outputs updated — {len(self.show_doc.outputs)} output(s), {len(self.show_doc.groups)} group(s), "
             f"{self.show_doc.group_mode.label} mode.", 6000)
@@ -1804,8 +1941,10 @@ class MainWindow(QMainWindow):
         self._refresh_routing()
         self._standby_changed()
         self._sync_outputs(warn_missing=True)
+        self._sync_decklink()
 
     def _mark_dirty(self) -> None:
+        self._web_cues_changed()
         if not self._dirty:
             self._dirty = True
             self._update_title()
@@ -1973,12 +2112,232 @@ class MainWindow(QMainWindow):
         event.accept()
         self._on_files_dropped(paths, len(self.show_doc.cues))
 
+    # ========================================================= show control
+    def _web_cues_changed(self) -> None:
+        if self.web is not None:
+            self.web.notify_cues()
+            self.web.notify_state()
+
+    def _sync_show_control_actions(self) -> None:
+        running = self.web is not None and self.web.listening
+        self.act_web.setChecked(running)
+        self.act_copy_url.setEnabled(running)
+        self.act_countdown.setChecked(self.countdown.active)
+
+    def _start_web(self, quiet: bool = False) -> bool:
+        self._stop_web()
+        server = ShowControlServer(self.controller, self.web_settings, self)
+        if not server.start():
+            msg = f"Web server could not start on port {self.web_settings.port}: {server.error}"
+            self.statusBar().showMessage(msg, 10000)
+            if not quiet:
+                QMessageBox.warning(self, "Web Server", msg + "\n\nChoose another port in Show Control Settings.")
+            server.deleteLater()
+            self._update_web_ui()
+            return False
+        server.clientsChanged.connect(lambda _n: self._update_web_ui())
+        server.commandReceived.connect(lambda path: self.statusBar().showMessage(f"Remote command: {path}", 3000))
+        self.web = server
+        self._update_web_ui()
+        self.statusBar().showMessage(f"Web server on {server.urls('/countdown')[0]}", 8000)
+        return True
+
+    def _stop_web(self) -> None:
+        if self.web is not None:
+            self.web.stop()
+            self.web.deleteLater()
+            self.web = None
+        self._update_web_ui()
+
+    def _update_web_ui(self) -> None:
+        running = self.web is not None and self.web.listening
+        self.web_btn.blockSignals(True)
+        self.web_btn.setChecked(running)
+        self.web_btn.blockSignals(False)
+        if running:
+            n = len(self.web.clients)
+            self.web_status.setText(f"🌐 :{self.web.port} · {n} viewer{'s' if n != 1 else ''}")
+            self.web_status.setToolTip("\n".join(self.web.urls("/countdown")))
+        else:
+            self.web_status.setText("")
+
+    def toggle_web_server(self, checked: bool | None = None) -> None:
+        want = (self.web is None) if checked is None or not isinstance(checked, bool) else checked
+        self.web_settings.enabled = want
+        save_json_setting(self.app_settings, KEY_WEB, self.web_settings.to_dict())
+        if want:
+            self._start_web()
+        else:
+            self._stop_web()
+            self.statusBar().showMessage("Web server stopped.", 4000)
+
+    def copy_countdown_url(self) -> None:
+        if self.web is not None and self.web.listening:
+            url = self.web.urls("/countdown")[0]
+            QGuiApplication.clipboard().setText(url)
+            self.statusBar().showMessage(f"Copied {url}", 4000)
+
+    def toggle_audio_countdown(self, checked: bool | None = None) -> None:
+        settings = CountdownSettings.from_dict(self.countdown_saved.to_dict())
+        settings.enabled = (not self.countdown.active) if not isinstance(checked, bool) else checked
+        self._apply_countdown(settings)
+        if settings.enabled and not settings.audio_device:
+            self.statusBar().showMessage("Audio countdown uses the system default device — choose a separate "
+                                         "cue / comms output in Show Control Settings.", 8000)
+
+    def _apply_countdown(self, settings: CountdownSettings) -> None:
+        self.countdown_saved = settings
+        save_json_setting(self.app_settings, KEY_COUNTDOWN, settings.to_dict())
+        self.countdown.apply(settings)
+
+    def show_control_dialog(self, tab: int = 0) -> None:
+        ShowControlDialog(self, tab).exec()
+
+    def apply_show_control(self, web: ServerSettings, countdown: CountdownSettings, decklink: dict) -> None:
+        restart = web.to_dict() != self.web_settings.to_dict() or (web.enabled and self.web is None)
+        self.web_settings = web
+        save_json_setting(self.app_settings, KEY_WEB, web.to_dict())
+        if not web.enabled:
+            self._stop_web()
+        elif restart:
+            self._start_web()
+        else:
+            self.web.settings = self.web.handler.settings = web
+        if countdown.to_dict() != self.countdown_saved.to_dict() or countdown.enabled != self.countdown.active:
+            self._apply_countdown(countdown)
+        changed = False
+        for out in self.show_doc.outputs:
+            cfg = decklink.get(out.id)
+            if cfg is not None and cfg.to_dict() != out.decklink.to_dict():
+                out.decklink = cfg
+                changed = True
+        if changed:
+            self._mark_dirty()
+            self._sync_decklink()
+
+    def _sync_decklink(self) -> None:
+        """Attach / detach DeckLink sinks. No-op (no driver calls) while nothing is enabled."""
+        for oid, win in self.outputs.items():
+            out = self.show_doc.output(oid)
+            cfg = out.decklink if out is not None else None
+            if cfg is None or not cfg.enabled:
+                if win.compositor.sink is not None:
+                    win.compositor.set_sink(None)
+                continue
+            key = tuple(sorted(cfg.to_dict().items()))
+            if win.compositor.sink is not None and getattr(win, "_decklink_key", None) == key:
+                continue
+            sink = self.decklink.open(cfg)
+            win._decklink_key = key if sink is not None else None
+            win.compositor.set_sink(sink)
+            if sink is None:
+                self.statusBar().showMessage(f"{out.name}: DeckLink unavailable — {self.decklink.status().message}",
+                                             8000)
+
+    # ------------------------------------------------------------ shortcuts
+    def shortcuts_dialog(self) -> None:
+        dlg = ShortcutsDialog(self.shortcuts, self)
+        if dlg.exec():
+            self.reload_shortcuts()
+            self.statusBar().showMessage(f"Keyboard profile: {self.shortcuts.active_name}", 5000)
+
+    def reload_shortcuts(self) -> None:
+        self.keymap = self.shortcuts.active.keymap()
+        self._apply_shortcut_hints()
+
+    def _apply_shortcut_hints(self) -> None:
+        prof = self.shortcuts.active
+        for cmd, act in (("go", self.act_go), ("play_pause", self.act_play_pause), ("stop", self.act_stop),
+                         ("previous_cue", self.act_prev), ("next_cue", self.act_next), ("panic", self.act_panic)):
+            base = act.text().split("\t")[0]
+            hint = prof.hint(cmd)
+            act.setText(f"{base}\t{hint}" if hint else base)
+        bits = [f"{prof.hint(c)} {label}" for c, label in (("go", "GO"), ("play_pause", "PLAY/PAUSE"), ("stop", "STOP"),
+                                                           ("previous_cue", "PREV"), ("next_cue", "NEXT"),
+                                                           ("panic", "PANIC")) if prof.hint(c)]
+        self.key_hint.setText(" · ".join(bits) + f"   [{prof.name}]")
+
+    # ------------------------------------------------------------ bundles
+    def export_bundle_dialog(self) -> None:
+        if self._bundle_worker is not None:
+            return
+        show = self.show_doc
+        mapping, missing = plan_bundle(show)
+        if not mapping:
+            QMessageBox.information(self, "Export Portable Bundle", "This show references no media files.")
+            return
+        name = self.show_path.stem if self.show_path else show.name
+        name, ok = QInputDialog.getText(self, "Export Portable Bundle", "Bundle (folder) name:", text=name)
+        if not ok or not name.strip():
+            return
+        start = str(self.show_path.parent) if self.show_path else ""
+        dest = QFileDialog.getExistingDirectory(self, "Export Bundle Into Folder", start)
+        if not dest:
+            return
+        if missing:
+            res = QMessageBox.warning(
+                self, "Export Portable Bundle",
+                f"{len(missing)} referenced file(s) are missing and will not be included:\n\n"
+                + "\n".join(Path(m).name for m in missing[:10]) + ("\n…" if len(missing) > 10 else ""),
+                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel)
+            if res != QMessageBox.StandardButton.Ok:
+                return
+        if self.engine.is_active:
+            self.statusBar().showMessage("Exporting while on air: copying runs in the background.", 6000)
+        import copy  # noqa: PLC0415
+
+        worker = BundleExportWorker(copy.deepcopy(show), Path(dest), name.strip())
+        target = Path(dest) / name.strip()
+        if target.exists() and any(target.iterdir()):
+            QMessageBox.warning(self, "Export Portable Bundle", f"{target} already exists and is not empty.")
+            return
+        dlg = QProgressDialog("Copying media…", "Cancel", 0, 1000, self)
+        dlg.setWindowTitle("Export Portable Bundle")
+        dlg.setMinimumDuration(0)
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.canceled.connect(worker.cancel)
+
+        def progress(done: int, total: int, fname: str) -> None:
+            dlg.setValue(int(done * 1000 / max(1, total)))
+            dlg.setLabelText(f"Copying {fname}\n{done / 1e6:,.0f} of {total / 1e6:,.0f} MB")
+
+        def finished(result) -> None:
+            dlg.reset()
+            self._bundle_worker = None
+            extra = f"\n\n{len(result.missing)} missing file(s) were skipped." if result.missing else ""
+            QMessageBox.information(self, "Export Portable Bundle",
+                                    f"Bundle written:\n{result.show_path}\n\n{len(result.copied)} file(s), "
+                                    f"{result.total_bytes / 1e6:,.1f} MB.{extra}")
+
+        def failed(message: str) -> None:
+            dlg.reset()
+            self._bundle_worker = None
+            QMessageBox.critical(self, "Export Portable Bundle", message)
+
+        def cancelled() -> None:
+            dlg.reset()
+            self._bundle_worker = None
+            self.statusBar().showMessage("Bundle export cancelled; partial files removed.", 6000)
+
+        worker.progress.connect(progress, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(finished, Qt.ConnectionType.QueuedConnection)
+        worker.failed.connect(failed, Qt.ConnectionType.QueuedConnection)
+        worker.cancelled.connect(cancelled, Qt.ConnectionType.QueuedConnection)
+        self._bundle_worker = worker
+        worker.start()
+
     # ================================================================ closing
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         if not self._confirm_discard():
             event.ignore()
             return
         QApplication.instance().removeEventFilter(self._keys)
+        if self._bundle_worker is not None:
+            self._bundle_worker.cancel()
+        self._stop_web()
+        self.countdown.shutdown()
+        for win in self.outputs.values():
+            win.compositor.set_sink(None)
         self._preview_timer.stop()
         self._info_timer.stop()
         self.engine.hard_stop()

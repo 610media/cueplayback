@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from cueplayback.core.cue_model import AudioTrackInfo, MediaMetadata
+from cueplayback.core.cue_model import AudioTrackInfo, MediaMetadata, SubtitleTrackInfo
 from cueplayback.utils.paths import find_executable
 
 log = logging.getLogger(__name__)
@@ -105,6 +105,18 @@ def parse_ffprobe_json(data: dict[str, Any]) -> MediaMetadata:
             title=(s.get("tags") or {}).get("title") or None,
         )
         for i, s in enumerate(audio_streams, start=1)
+    ]
+    # Subtitle streams, numbered like mpv's subtitle track ids (sid).
+    sub_streams = [s for s in streams if s.get("codec_type") == "subtitle"]
+    meta.subtitle_tracks = [
+        SubtitleTrackInfo(
+            index=i,
+            codec=s.get("codec_name"),
+            language=_clean((s.get("tags") or {}).get("language")) if (s.get("tags") or {}).get("language") != "und" else None,
+            title=(s.get("tags") or {}).get("title") or None,
+            forced=bool((s.get("disposition") or {}).get("forced")),
+        )
+        for i, s in enumerate(sub_streams, start=1)
     ]
     return meta
 

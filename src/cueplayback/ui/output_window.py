@@ -38,6 +38,7 @@ from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from cueplayback.core.cue_model import MAIN_OUTPUT_ID, BlendMode, TestCardSettings
 from cueplayback.core.playback_engine import PlaybackEngine
+from cueplayback.core.decklink import OutputSink
 from cueplayback.core.routing import Box, DrawItem, build_draw_list
 from cueplayback.ui.render_hub import RenderHub
 from cueplayback.ui.test_card import render_test_card
@@ -124,6 +125,10 @@ class VideoCompositor(QOpenGLWidget):
         self._card_key: tuple | None = None
         self._preview_fbo: QOpenGLFramebufferObject | None = None
         self._gl_error_logged = False
+        # Phase 4: broadcast playout (DeckLink). None = no readback at all.
+        self.sink: OutputSink | None = None
+        self._sink_fbo: QOpenGLFramebufferObject | None = None
+        self.sink_frames = 0
         self._card_timer = QTimer(self)  # repaint at display rate only while the sync bar moves
         self._card_timer.setInterval(16)
         self._card_timer.timeout.connect(self.update)
@@ -168,6 +173,7 @@ class VideoCompositor(QOpenGLWidget):
             self._card_tex.destroy()
         self._card_tex = self._card_key = None
         self._preview_fbo = None
+        self._sink_fbo = None
         if self._vbo is not None:
             self._vbo.destroy()
         if self._vao is not None:
@@ -193,6 +199,44 @@ class VideoCompositor(QOpenGLWidget):
         ctx = QOpenGLContext.currentContext()
         if ctx is None:
             return
+        self._paint(ctx)
+        if self.sink is not None:
+            self._feed_sink(ctx)
+
+    def set_sink(self, sink: "OutputSink | None") -> None:
+        """Attach / detach a broadcast output sink (closes the previous one)."""
+        old, self.sink = self.sink, sink
+        if old is not None and old is not sink:
+            try:
+                old.close()
+            except Exception:  # noqa: BLE001
+                log.exception("Closing output sink failed")
+        if sink is None:
+            self._sink_fbo = None
+        self.update()
+
+    def _feed_sink(self, ctx: QOpenGLContext) -> None:
+        """Scale the composited frame to the sink's raster on the GPU and hand it over."""
+        extra = ctx.extraFunctions()
+        sink = self.sink
+        w, h = self.pixel_size()
+        size = QSize(int(sink.width), int(sink.height))
+        try:
+            if self._sink_fbo is None or self._sink_fbo.size() != size:
+                self._sink_fbo = QOpenGLFramebufferObject(size)
+            extra.glBindFramebuffer(GL_READ_FRAMEBUFFER, self.defaultFramebufferObject())
+            extra.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self._sink_fbo.handle())
+            extra.glBlitFramebuffer(0, 0, w, h, 0, 0, size.width(), size.height(), GL_COLOR_BUFFER_BIT, GL_LINEAR)
+            extra.glBindFramebuffer(GL_FRAMEBUFFER, self.defaultFramebufferObject())
+            img = self._sink_fbo.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+            sink.push_frame(bytes(img.constBits()), img.width(), img.height())
+            self.sink_frames += 1
+        except Exception as exc:  # noqa: BLE001 - a failing card must never stop the screen output
+            log.error("Output sink failed, detaching: %s", exc)
+            self.sink = None
+            self._sink_fbo = None
+
+    def _paint(self, ctx: QOpenGLContext) -> None:
         f = ctx.functions()
         w, h = self.pixel_size()
         f.glBindFramebuffer(GL_FRAMEBUFFER, self.defaultFramebufferObject())

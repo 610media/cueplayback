@@ -181,6 +181,9 @@ class Deck:
         self.hold_start = False  # linked GO: loaded paused, started in sync by the engine
         self.track_gain = 1.0  # single selected audio track's gain (folded into volume)
         self.owner: int | None = None  # playback group currently using this deck
+        self._sub_file: str | None = None  # external subtitle file loaded with the media
+        self._ext_sid: str | None = None  # mpv track id of that file once known
+        self._auto_sid: str | None = None  # first embedded subtitle track, looked up once per file
         self.outgoing: list[Deck] = []
         self.load_started = 0.0
         self.pending_seek: float | None = None
@@ -320,6 +323,16 @@ class Deck:
         self._set("loop-file", loop)
         self._set("vid", "auto" if cue.cue_type.is_visual else "no")
         self._set("image-display-duration", "inf")
+        # External subtitles must be attached before the file opens ("append" takes the
+        # path literally, so ';' / ':' in Windows paths are safe).
+        _sid, ext = cue.subtitle_plan()
+        try:
+            self.player.command("change-list", "sub-files", "clr", "")
+            if ext:
+                self.player.command("change-list", "sub-files", "append", ext)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("[%s] subtitle file not attached: %s", self.name, exc)
+        self._sub_file, self._ext_sid, self._auto_sid = ext, None, None
         self.sync_params(audio_device=audio_device, crop=crop)
         self.player.command("loadfile", cue.media_path, "replace")
 
@@ -333,7 +346,34 @@ class Deck:
         self._set_cached("audio-device", audio_device or "auto")
         if cue.cue_type.is_visual:
             self._set_cached("video-crop", crop)
+            self._sync_subtitles(cue)
         self._sync_audio_tracks(cue)
+
+    def _sync_subtitles(self, cue: Cue) -> None:
+        """Subtitle on/off and track selection (live-editable from the inspector)."""
+        sid, ext = cue.subtitle_plan()
+        if sid == "external":
+            if ext != self._sub_file and self._file_started:
+                try:  # file changed while playing: add and select it now
+                    self.player.command("sub-add", ext, "select")
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("[%s] could not add subtitles %s: %s", self.name, ext, exc)
+                self._sub_file, self._ext_sid = ext, None
+            if self._ext_sid is None and self.ready:
+                self._ext_sid = self._external_sub_id() or "auto"
+            sid = self._ext_sid or "auto"
+        elif sid == "auto" and self.ready:  # not probed (older show): first embedded track, if any
+            if self._auto_sid is None:
+                subs = [t for t in (self.prop("track-list") or []) if t.get("type") == "sub" and not t.get("external")]
+                self._auto_sid = str(subs[0].get("id")) if subs else "auto"
+            sid = self._auto_sid
+        self._set_cached("sid", sid)
+        self._set_cached("sub-visibility", "no" if sid == "no" else "yes")
+
+    def _external_sub_id(self) -> str | None:
+        tracks = self.prop("track-list") or []
+        ext = [t for t in tracks if t.get("type") == "sub" and t.get("external")]
+        return str(ext[-1].get("id")) if ext else None
 
     def _sync_audio_tracks(self, cue: Cue) -> None:
         """Select / mix the cue's embedded audio tracks.

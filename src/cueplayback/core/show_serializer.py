@@ -6,12 +6,15 @@ folder can be moved between machines (or drive letters) and still resolve.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
+import re
 import tempfile
 import uuid
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from cueplayback import __version__
 from cueplayback.core.cue_model import (
@@ -24,7 +27,7 @@ from cueplayback.core.cue_model import (
     TestCardSettings,
 )
 
-_PATH_FIELDS = ("media_path", "thumbnail_path")
+_PATH_FIELDS = ("media_path", "thumbnail_path", "subtitle_file")
 
 FILE_EXTENSION = ".cueplay"
 FILE_FILTER = f"CuePlayback Show (*{FILE_EXTENSION})"
@@ -49,6 +52,7 @@ def _relative_to(media: str, base_dir: Path) -> str | None:
 
 def show_to_dict(show: Show, show_path: str | Path | None = None) -> dict[str, Any]:
     base_dir = Path(show_path).resolve().parent if show_path else None
+    portable = show.portable and base_dir is not None
     cues = []
     for cue in show.cues:
         entry = cue.to_dict()
@@ -56,14 +60,19 @@ def show_to_dict(show: Show, show_path: str | Path | None = None) -> dict[str, A
             value = entry.get(key)
             if value:
                 absolute = str(Path(value).resolve()) if Path(value).is_absolute() else value
-                entry[key] = absolute
-                entry[f"{key}_relative"] = _relative_to(absolute, base_dir) if base_dir else None
+                rel = _relative_to(absolute, base_dir) if base_dir else None
+                inside = rel is not None and not rel.startswith("../") and rel != ".."
+                # Portable: files inside the bundle are stored relative only, so a copied
+                # bundle never reaches back to the original media.
+                entry[key] = rel if (portable and inside) else absolute
+                entry[f"{key}_relative"] = rel
         cues.append(entry)
     return {
         "format": FORMAT_ID,
         "version": FORMAT_VERSION,
         "format_revision": FORMAT_REVISION,
         "app_version": __version__,
+        "portable": portable,
         "show": {
             "name": show.name,
             "panic_fade": show.panic_fade,
@@ -86,15 +95,18 @@ def show_to_dict(show: Show, show_path: str | Path | None = None) -> dict[str, A
     }
 
 
-def _resolve_path(entry: dict[str, Any], key: str, base_dir: Path | None) -> str | None:
+def _resolve_path(entry: dict[str, Any], key: str, base_dir: Path | None, portable: bool = False) -> str | None:
     absolute = entry.get(key)
     relative = entry.get(f"{key}_relative")
-    if absolute and Path(absolute).exists():
+    candidate = (base_dir / relative).resolve() if relative and base_dir is not None else None
+    if portable and candidate is not None and candidate.exists():
+        return str(candidate)
+    if absolute and Path(absolute).is_absolute() and Path(absolute).exists():
         return absolute
-    if relative and base_dir is not None:
-        candidate = (base_dir / relative).resolve()
-        if candidate.exists():
-            return str(candidate)
+    if candidate is not None and candidate.exists():
+        return str(candidate)
+    if absolute and not Path(absolute).is_absolute() and base_dir is not None:
+        return str((base_dir / absolute).resolve())  # missing bundle file: show where it belongs
     return absolute or None  # keep the original path; the UI flags it as missing
 
 
@@ -115,6 +127,7 @@ def show_from_dict(data: Any, show_path: str | Path | None = None) -> Show:
     if not isinstance(cue_entries, list):
         raise ShowFileError("Show file 'cues' must be a list.")
 
+    portable = bool(data.get("portable", False))
     cues: list[Cue] = []
     seen_ids: set[str] = set()
     for i, entry in enumerate(cue_entries, start=1):
@@ -123,9 +136,11 @@ def show_from_dict(data: Any, show_path: str | Path | None = None) -> Show:
         except ValueError as exc:
             raise ShowFileError(f"Cue {i} is invalid: {exc}") from exc
         if cue.media_path or entry.get("media_path_relative"):
-            cue.media_path = _resolve_path(entry, "media_path", base_dir)
+            cue.media_path = _resolve_path(entry, "media_path", base_dir, portable)
         if cue.thumbnail_path or entry.get("thumbnail_path_relative"):
-            cue.thumbnail_path = _resolve_path(entry, "thumbnail_path", base_dir)
+            cue.thumbnail_path = _resolve_path(entry, "thumbnail_path", base_dir, portable)
+        if cue.subtitle_file or entry.get("subtitle_file_relative"):
+            cue.subtitle_file = _resolve_path(entry, "subtitle_file", base_dir, portable)
         if cue.id in seen_ids:  # duplicated ids (hand-edited file) -> regenerate
             cue.id = uuid.uuid4().hex
         seen_ids.add(cue.id)
@@ -160,6 +175,7 @@ def show_from_dict(data: Any, show_path: str | Path | None = None) -> Show:
         canvas_height=canvas.get("height", 1080),
         canvas_slices=slices,
         composite_output=meta.get("composite_output"),
+        portable=portable,
     )
 
 
@@ -196,3 +212,117 @@ def load_show(path: str | Path) -> Show:
     except json.JSONDecodeError as exc:
         raise ShowFileError(f"{path.name} is not valid JSON (line {exc.lineno}).") from exc
     return show_from_dict(data, path)
+
+
+# --------------------------------------------------------------------------- #
+# Portable bundles
+# --------------------------------------------------------------------------- #
+BUNDLE_MEDIA_DIR = "Media"
+BUNDLE_THUMB_DIR = "Media/Thumbnails"
+_COPY_CHUNK = 4 * 1024 * 1024
+
+
+class BundleCancelled(Exception):
+    """The operator cancelled a bundle export (the partial bundle is removed)."""
+
+
+@dataclass
+class BundleResult:
+    show_path: Path
+    copied: list[Path] = field(default_factory=list)  # files written into the bundle
+    missing: list[str] = field(default_factory=list)  # referenced files that do not exist
+    total_bytes: int = 0
+
+
+def _safe_name(name: str) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    return cleaned or "Show"
+
+
+def plan_bundle(show: Show) -> tuple[dict[str, str], list[str]]:
+    """Map each referenced source file to its bundle-relative path.
+
+    Returns ``({source: "Media/name.ext"}, missing)``. A file used by several cues
+    is copied once; different files with the same name get `` (2)``, `` (3)``...
+    """
+    mapping: dict[str, str] = {}
+    taken: set[str] = set()
+    missing: list[str] = []
+    for cue in show.cues:
+        for key in _PATH_FIELDS:
+            src = getattr(cue, key)
+            if not src:
+                continue
+            resolved = str(Path(src).resolve())
+            if resolved in mapping or resolved in missing:
+                continue
+            if not Path(resolved).is_file():
+                missing.append(resolved)
+                continue
+            folder = BUNDLE_THUMB_DIR if key == "thumbnail_path" else BUNDLE_MEDIA_DIR
+            stem, suffix = Path(resolved).stem, Path(resolved).suffix
+            rel, n = f"{folder}/{stem}{suffix}", 2
+            while rel.casefold() in taken:
+                rel, n = f"{folder}/{stem} ({n}){suffix}", n + 1
+            taken.add(rel.casefold())
+            mapping[resolved] = rel
+    return mapping, missing
+
+
+def export_bundle(
+    show: Show,
+    dest_dir: str | Path,
+    *,
+    name: str | None = None,
+    overwrite: bool = False,
+    progress: Callable[[int, int, str], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> BundleResult:
+    """Write ``dest_dir/<name>/<name>.cueplay`` plus every referenced file under ``Media/``.
+
+    The bundled show stores ``Media/...`` relative paths, so the folder can be
+    copied to another machine (any drive / folder) and opened directly. The
+    original show is not modified.
+    """
+    name = _safe_name(name or show.name)
+    root = Path(dest_dir) / name
+    if root.exists() and any(root.iterdir()) and not overwrite:
+        raise ShowFileError(f"{root} already exists and is not empty.")
+    mapping, missing = plan_bundle(show)
+    total = sum(Path(src).stat().st_size for src in mapping)
+    result = BundleResult(root / f"{name}{FILE_EXTENSION}", missing=missing, total_bytes=total)
+    done = 0
+    target: Path | None = None
+    try:
+        for src, rel in mapping.items():
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with open(src, "rb") as fin, open(target, "wb") as fout:
+                while chunk := fin.read(_COPY_CHUNK):
+                    if cancelled is not None and cancelled():
+                        raise BundleCancelled()
+                    fout.write(chunk)
+                    done += len(chunk)
+                    if progress is not None:
+                        progress(done, total, Path(src).name)
+            os.utime(target, (Path(src).stat().st_atime, Path(src).stat().st_mtime))
+            result.copied.append(target)
+            target = None
+        bundled = copy.deepcopy(show)
+        bundled.name = name
+        bundled.portable = True
+        for cue in bundled.cues:
+            for key in _PATH_FIELDS:
+                src = getattr(cue, key)
+                if src:
+                    rel = mapping.get(str(Path(src).resolve()))
+                    if rel is not None:
+                        setattr(cue, key, str(root / rel))
+        save_show(bundled, result.show_path)
+    except BundleCancelled:
+        for f in result.copied + ([target] if target is not None else []):
+            f.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        raise ShowFileError(f"Could not export bundle: {exc}") from exc
+    return result

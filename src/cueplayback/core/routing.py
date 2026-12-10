@@ -24,6 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from cueplayback.core.cue_model import BlendMode, Cue, GroupMode, PlaybackGroup, Show
+from cueplayback.core.decklink import DeckLinkConfig
 
 DEFAULT_OUTPUT_SIZE = (1920, 1080)
 MAX_FRAME_SIDE = 8192
@@ -245,3 +246,12 @@ def auto_slices(show: Show, columns: int | None = None) -> None:
         CanvasSlice(o.id, PixelRect(i * w, 0, show.canvas_width - i * w if i == n - 1 else w, show.canvas_height))
         for i, o in enumerate(outs)
     ]
+
+
+# --------------------------------------------------------------------------- #
+# Broadcast playout hook (Phase 4)
+# --------------------------------------------------------------------------- #
+def decklink_outputs(show: Show) -> list[tuple[str, "DeckLinkConfig"]]:
+    """``(output id, config)`` for outputs that should also play out via DeckLink."""
+    return [(o.id, o.decklink) for o in show.outputs if o.decklink.enabled]
+
