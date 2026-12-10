@@ -5,12 +5,15 @@
 * The standby cue (next GO) is marked with ▶ and a yellow row; live cues are green.
 * Separator rows span the table as section headers and are skipped in playback.
 * Thumbnails load lazily (only for painted rows) on a background pool.
+* The Group column shows each cue's playback group as a coloured pill
+  (``→`` marks a per-cue output override, ⛓ in Follow = fires with the next cue).
 """
 
 from __future__ import annotations
 
 import json
 from enum import IntEnum
+from typing import Callable
 
 from PySide6.QtCore import (
     QAbstractTableModel,
@@ -24,10 +27,18 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QBrush, QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QFont, QKeyEvent
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView, QWidget
+from PySide6.QtGui import QBrush, QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QFont, QKeyEvent, QPainter
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHeaderView,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+    QTableView,
+    QWidget,
+)
 
-from cueplayback.core.cue_model import Cue, CueList, CueState, CueType
+from cueplayback.core.cue_model import Cue, CueList, CueState, CueType, PlaybackGroup
 from cueplayback.ui import styles
 from cueplayback.ui.thumbnails import SMALL_SIZE, ThumbnailManager
 
@@ -63,16 +74,18 @@ def external_drop_action(event) -> Qt.DropAction:
 
 class Col(IntEnum):
     NUM = 0
-    THUMB = 1
-    NAME = 2
-    TYPE = 3
-    DURATION = 4
-    TRIM = 5
-    TRANSITION = 6
-    FOLLOW = 7
+    GROUP = 1
+    THUMB = 2
+    NAME = 3
+    TYPE = 4
+    DURATION = 5
+    TRIM = 6
+    TRANSITION = 7
+    FOLLOW = 8
 
 
-HEADERS = ["#", "", "Name", "Type", "Duration", "In/Out Trim", "Transition (In | Out)", "Follow Action"]
+HEADERS = ["#", "Grp", "", "Name", "Type", "Duration", "In/Out Trim", "Transition (In | Out)", "Follow Action"]
+GROUP_ROLE = Qt.ItemDataRole.UserRole + 1  # (label, colour hex, tooltip) for the pill delegate
 
 _LIVE_BG = QColor("#12361f")
 _LOADING_BG = QColor("#16304d")
@@ -86,10 +99,14 @@ _TYPE_GLYPH = {CueType.AUDIO: "♪", CueType.BLACKOUT: "■", CueType.PAUSE: "�
 
 
 class CueTableModel(QAbstractTableModel):
-    def __init__(self, cues: CueList, thumbs: ThumbnailManager | None = None, parent: QWidget | None = None) -> None:
+    def __init__(self, cues: CueList, thumbs: ThumbnailManager | None = None, parent: QWidget | None = None,
+                 group_lookup: Callable[[int], PlaybackGroup] | None = None,
+                 output_name: Callable[[str], str | None] | None = None) -> None:
         super().__init__(parent)
         self._cues = cues
         self._thumbs = thumbs
+        self.group_lookup = group_lookup
+        self.output_name = output_name or (lambda _oid: None)
         self._numbers: dict[str, int] = {}
         self._mono = QFont(styles.MONO_FONT)
         self._mono.setStyleHint(QFont.StyleHint.Monospace)
@@ -234,9 +251,14 @@ class CueTableModel(QAbstractTableModel):
             if col == Col.TRANSITION:
                 return cue.transition.label()
             if col == Col.FOLLOW:
-                return cue.follow_label(self._cues)
+                label = cue.follow_label(self._cues)
+                return f"⛓ {label}" if cue.link_next else label
+            if col == Col.GROUP:
+                return None  # painted by GroupPillDelegate
         elif role == Qt.ItemDataRole.DecorationRole and col == Col.THUMB and self._thumbs is not None:
             return self._thumbs.small(cue)
+        elif role == GROUP_ROLE and col == Col.GROUP:
+            return self.group_pill(cue)
         elif role == Qt.ItemDataRole.BackgroundRole:
             if is_live:
                 return QBrush(_LIVE_BG)
@@ -264,6 +286,8 @@ class CueTableModel(QAbstractTableModel):
             if col == Col.DURATION:
                 return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        elif role == Qt.ItemDataRole.ToolTipRole and col == Col.GROUP:
+            return self.group_pill(cue)[2]
         elif role == Qt.ItemDataRole.ToolTipRole:
             if cue.media_path:
                 tip = cue.media_path
@@ -272,6 +296,18 @@ class CueTableModel(QAbstractTableModel):
                 return f"{tip}\n{cue.media.summary()}"
             return cue.cue_type.label
         return None
+
+    def group_pill(self, cue: Cue) -> tuple[str, str, str]:
+        group = self.group_lookup(cue.group) if self.group_lookup else PlaybackGroup(cue.group)
+        label = str(group.id)
+        tip = f"Playback group {group.id}: {group.name}"
+        if cue.output_override:
+            name = self.output_name(cue.output_override) or cue.output_override
+            label += " →"
+            tip += f"\nOutput override: {name}"
+        if cue.link_next:
+            tip += "\nFires together with the next cue (linked)"
+        return label, group.color, tip
 
     def flags(self, index: QModelIndex) -> Qt.ItemFlag:
         base = Qt.ItemFlag.ItemIsDropEnabled
@@ -301,6 +337,38 @@ class CueTableModel(QAbstractTableModel):
         return False  # drops are handled by CueTableView.dropEvent
 
 
+class GroupPillDelegate(QStyledItemDelegate):
+    """Rounded group-colour pill with the group number."""
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        data = index.data(GROUP_ROLE)
+        if not data:
+            super().paint(painter, option, index)
+            return
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ""
+        style = opt.widget.style() if opt.widget else None
+        if style is not None:
+            style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+        label, color, _tip = data
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = option.rect.adjusted(6, 0, -6, 0)
+        h = min(20, r.height() - 6)
+        pill = r.adjusted(0, (r.height() - h) // 2, 0, -(r.height() - h) // 2)
+        c = QColor(color)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(c)
+        painter.drawRoundedRect(pill, h / 2, h / 2)
+        painter.setPen(QColor("#0b0b0b") if c.lightnessF() > 0.55 else QColor("#ffffff"))
+        font = painter.font()
+        font.setBold(True)
+        painter.setFont(font)
+        painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, label)
+        painter.restore()
+
+
 class CueTableView(QTableView):
     filesDropped = Signal(list, int)  # local paths, insert row
     rowsMoved = Signal(list)  # new row indices of the moved cues
@@ -328,17 +396,20 @@ class CueTableView(QTableView):
         self.verticalHeader().setDefaultSectionSize(SMALL_SIZE.height() + 6)
         self.horizontalHeader().setHighlightSections(False)
         self.horizontalHeader().setStretchLastSection(False)
+        self._pill = GroupPillDelegate(self)
+        self.setItemDelegateForColumn(Col.GROUP, self._pill)
 
     def setModel(self, model) -> None:  # noqa: N802
         super().setModel(model)
         header = self.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(Col.NAME, QHeaderView.ResizeMode.Stretch)
-        widths = {Col.NUM: 52, Col.THUMB: SMALL_SIZE.width() + 10, Col.TYPE: 92, Col.DURATION: 110,
+        widths = {Col.NUM: 52, Col.GROUP: 52, Col.THUMB: SMALL_SIZE.width() + 10, Col.TYPE: 92, Col.DURATION: 110,
                   Col.TRIM: 200, Col.TRANSITION: 170, Col.FOLLOW: 150}
         for col, width in widths.items():
             self.setColumnWidth(col, width)
         header.setSectionResizeMode(Col.THUMB, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(Col.GROUP, QHeaderView.ResizeMode.Fixed)
         for sig in (model.modelReset, model.rowsInserted, model.rowsRemoved, model.layoutChanged):
             sig.connect(self._update_spans)
         self._update_spans()
@@ -435,6 +506,16 @@ class CueTableView(QTableView):
             event.accept()
             return
         super().keyPressEvent(event)
+
+    def apply_group_filter(self, group_id: int | None) -> None:
+        """Show only cues of ``group_id`` (separators stay as section context); None = all."""
+        model = self.model()
+        if not isinstance(model, CueTableModel):
+            return
+        for row in range(model.rowCount()):
+            cue = model.cue_at(row)
+            hide = (group_id is not None and cue is not None and cue.is_playable and cue.group != group_id)
+            self.setRowHidden(row, hide)
 
     def selected_rows(self) -> list[int]:
         sel = self.selectionModel()

@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRunnable, QSettings, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -43,6 +44,8 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QTextEdit,
     QVBoxLayout,
@@ -55,6 +58,7 @@ from cueplayback.core.cue_model import (
     MAX_FADE_SECONDS,
     MAX_LOOP_COUNT,
     MAX_SPEED,
+    MAX_TRACK_GAIN,
     MEDIA_EXTENSIONS,
     MIN_SPEED,
     Cue,
@@ -69,12 +73,16 @@ from cueplayback.core.cue_model import (
     cue_type_for_path,
     format_timecode,
 )
+from cueplayback.core.cue_model import AudioTrackSetting
 from cueplayback.core.playback_engine import PlaybackEngine, PlaybackStatus
 from cueplayback.core.show_serializer import FILE_EXTENSION, FILE_FILTER, ShowFileError, load_show, save_show
 from cueplayback.ui import styles
 from cueplayback.ui.cue_table import CueTableModel, CueTableView, external_drop_action, local_paths
+from cueplayback.ui.group_strip import GroupStrip
 from cueplayback.ui.media_info_panel import MediaInfoPanel
+from cueplayback.ui.output_manager import OutputManagerDialog
 from cueplayback.ui.output_window import OutputWindow
+from cueplayback.ui.render_hub import RenderHub
 from cueplayback.ui.scrub_bar import ScrubBar
 from cueplayback.ui.test_card import TestCardDialog
 from cueplayback.ui.thumbnails import ThumbnailManager
@@ -101,6 +109,58 @@ def is_elevated() -> bool:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except (AttributeError, OSError):
         return False
+
+
+# --------------------------------------------------------------------------- #
+# Recent show files
+# --------------------------------------------------------------------------- #
+class RecentFiles:
+    """Most-recently-used .cueplay paths in QSettings (newest first, no duplicates)."""
+
+    KEY = "recentShows"
+    MAX = 10
+
+    def __init__(self, settings: QSettings | None = None) -> None:
+        self.settings = settings if settings is not None else QSettings(__app_name__, __app_name__)
+
+    @staticmethod
+    def _norm(path: str | Path) -> str:
+        return str(Path(path).resolve())
+
+    def paths(self) -> list[str]:
+        raw = self.settings.value(self.KEY, [])
+        if isinstance(raw, str):  # QSettings returns a bare string for one-item lists
+            raw = [raw]
+        out: list[str] = []
+        for item in raw or []:
+            if item and str(item) not in out:
+                out.append(str(item))
+        return out[: self.MAX]
+
+    def _store(self, paths: list[str]) -> None:
+        self.settings.setValue(self.KEY, paths[: self.MAX])
+        self.settings.sync()
+
+    def add(self, path: str | Path) -> None:
+        new = self._norm(path)
+        key = new.casefold() if sys.platform == "win32" else new
+        rest = [p for p in self.paths() if (p.casefold() if sys.platform == "win32" else p) != key]
+        self._store([new, *rest])
+
+    def remove(self, path: str | Path) -> None:
+        target = self._norm(path)
+        self._store([p for p in self.paths() if p != target and p != str(path)])
+
+    def prune_missing(self) -> list[str]:
+        """Drop paths whose file no longer exists; returns the ones removed."""
+        paths = self.paths()
+        missing = [p for p in paths if not Path(p).is_file()]
+        if missing:
+            self._store([p for p in paths if p not in missing])
+        return missing
+
+    def clear(self) -> None:
+        self._store([])
 
 
 # --------------------------------------------------------------------------- #
@@ -150,7 +210,7 @@ class TransportKeyFilter(QObject):
         if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
             return False
         active = QApplication.activeWindow()
-        if active is not self.window and active is not self.window.output:
+        if active is not self.window and active not in self.window.outputs.values():
             return False
         ev: QKeyEvent = event  # type: ignore[assignment]
         key = ev.key()
@@ -284,6 +344,29 @@ class InspectorPanel(QWidget):
             self.loop_then.addItem(fa.label, fa.value)
         self.goto_combo = QComboBox()
 
+        # Phase 3: playback group, output routing, linked GO, audio tracks
+        self._show: Show | None = None
+        self._devices: list[tuple[str, str]] = []
+        self.group_combo = QComboBox()
+        self.group_combo.setToolTip("Playback group (layer) this cue plays in; other groups keep playing")
+        self.output_combo = QComboBox()
+        self.output_combo.setToolTip("Inherit the group's output, or send this cue to a specific output")
+        self.link_next = QCheckBox("Fire with next cue")
+        self.link_next.setToolTip("GO fires this cue and the next one together, started in sync "
+                                  "(e.g. video in G1 + audio bed in G2)")
+        self.link_next.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.track_table = QTableWidget(0, 4)
+        self.track_table.setHorizontalHeaderLabels(["On", "Audio track", "Gain", "Mute"])
+        hdr = self.track_table.horizontalHeader()
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for c in (0, 2, 3):
+            hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        self.track_table.verticalHeader().setVisible(False)
+        self.track_table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.track_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.device_combo = QComboBox()
+        self.device_combo.setToolTip("System audio output for this cue (default: the group's device)")
+
         form = self.form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         form.setHorizontalSpacing(12)
@@ -305,6 +388,10 @@ class InspectorPanel(QWidget):
         form.addRow("Play Count", self.loop_count)
         form.addRow("Then", self.loop_then)
         form.addRow("Goto Cue", self.goto_combo)
+        form.addRow("Group", _row(self.group_combo, self.link_next))
+        form.addRow("Output", self.output_combo)
+        form.addRow("Audio Tracks", self.track_table)
+        form.addRow("Audio Device", self.device_combo)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
         outer.addLayout(form)
@@ -326,11 +413,21 @@ class InspectorPanel(QWidget):
         self.loop_count.valueChanged.connect(self._apply_follow)
         self.loop_then.currentIndexChanged.connect(self._apply_follow)
         self.goto_combo.currentIndexChanged.connect(self._apply_follow)
+        self.group_combo.currentIndexChanged.connect(self._apply_routing)
+        self.output_combo.currentIndexChanged.connect(self._apply_routing)
+        self.link_next.toggled.connect(self._apply_routing)
+        self.device_combo.currentIndexChanged.connect(self._apply_routing)
         self.set_cue(None, None)
 
     @property
     def cue(self) -> Cue | None:
         return self._cue
+
+    def set_context(self, show: Show, devices: list[tuple[str, str]]) -> None:
+        """Groups / outputs / audio devices offered by the routing editors."""
+        self._show = show
+        self._devices = devices
+        self.set_cue(self._cue, self._cues)
 
     # Combos store enum *values*: Qt turns str-enums into plain strings, so an
     # ``is FollowAction.GOTO`` check on raw currentData() would never match.
@@ -377,6 +474,7 @@ class InspectorPanel(QWidget):
             self.name_edit, self.trim_in, self.trim_out, self.hold, self.speed, self.pitch, self.in_type,
             self.out_type, self.fade_in, self.fade_out, self.volume, self.opacity, self.follow_combo,
             self.loop_count, self.loop_then, self.goto_combo, self.thumb_btn,
+            self.group_combo, self.output_combo, self.link_next, self.track_table, self.device_combo,
         )
         for w in editors:
             w.setEnabled(cue is not None)
@@ -424,7 +522,88 @@ class InspectorPanel(QWidget):
         self.loop_count.setValue(cue.loop_count or 0)
         self.loop_then.setCurrentIndex(self.loop_then.findData(cue.loop_then.value))
         self._populate_goto(cue)
+        self._populate_routing(cue)
         self._update_visibility()
+
+    def _populate_routing(self, cue: Cue) -> None:
+        show = self._show
+        self.group_combo.clear()
+        self.output_combo.clear()
+        groups = show.groups if show is not None else []
+        for g in groups:
+            self.group_combo.addItem(f"G{g.id} · {g.name}", g.id)
+        if self.group_combo.findData(cue.group) < 0:
+            self.group_combo.addItem(f"G{cue.group}", cue.group)
+        self.group_combo.setCurrentIndex(self.group_combo.findData(cue.group))
+        self.output_combo.addItem("Inherit from group", None)
+        for o in (show.outputs if show is not None else []):
+            self.output_combo.addItem(f"→ {o.name}", o.id)
+        idx = self.output_combo.findData(cue.output_override) if cue.output_override else 0
+        self.output_combo.setCurrentIndex(max(0, idx))
+        self.link_next.setChecked(cue.link_next)
+        self.device_combo.clear()
+        self.device_combo.addItem("Group default", None)
+        for name, desc in self._devices:
+            if name != "auto":
+                self.device_combo.addItem(desc, name)
+        if cue.audio_device and self.device_combo.findData(cue.audio_device) < 0:
+            self.device_combo.addItem(f"{cue.audio_device} (not found)", cue.audio_device)
+        self.device_combo.setCurrentIndex(max(0, self.device_combo.findData(cue.audio_device)) if cue.audio_device else 0)
+        self._populate_tracks(cue)
+
+    def _populate_tracks(self, cue: Cue) -> None:
+        tracks = cue.media.audio_tracks
+        t = self.track_table
+        t.setRowCount(len(tracks))
+        for r, info in enumerate(tracks):
+            setting = cue.track_setting(info.index)
+            if setting is None:  # no per-track settings yet: mpv's default (first) track plays
+                setting = AudioTrackSetting(info.index, enabled=(not cue.audio_tracks and r == 0))
+            on = QCheckBox()
+            on.setChecked(setting.enabled)
+            on.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            mute = QCheckBox()
+            mute.setChecked(setting.muted)
+            mute.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            gain = QDoubleSpinBox()
+            gain.setRange(0, MAX_TRACK_GAIN * 100)
+            gain.setDecimals(0)
+            gain.setSingleStep(5)
+            gain.setSuffix(" %")
+            gain.setKeyboardTracking(False)
+            gain.setValue(setting.gain * 100)
+            label = QTableWidgetItem(info.label)
+            label.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            t.setCellWidget(r, 0, on)
+            t.setItem(r, 1, label)
+            t.setCellWidget(r, 2, gain)
+            t.setCellWidget(r, 3, mute)
+            for w in (on, mute):
+                w.toggled.connect(self._apply_tracks)
+            gain.valueChanged.connect(self._apply_tracks)
+        t.setFixedHeight(min(6, max(1, len(tracks))) * 30 + t.horizontalHeader().sizeHint().height() + 4)
+
+    def _apply_tracks(self, *_args) -> None:
+        if self._loading or self._cue is None:
+            return
+        cue = self._cue
+        settings = []
+        for r, info in enumerate(cue.media.audio_tracks):
+            on, gain, mute = (self.track_table.cellWidget(r, c) for c in (0, 2, 3))
+            settings.append(AudioTrackSetting(info.index, on.isChecked(), gain.value() / 100, mute.isChecked()))
+        cue.audio_tracks = settings
+        self._emit()
+
+    def _apply_routing(self, *_args) -> None:
+        if self._loading or self._cue is None:
+            return
+        cue = self._cue
+        if self.group_combo.currentData() is not None:
+            cue.group = int(self.group_combo.currentData())
+        cue.output_override = self.output_combo.currentData()
+        cue.link_next = self.link_next.isChecked()
+        cue.audio_device = self.device_combo.currentData()
+        self._emit()
 
     def _populate_goto(self, cue: Cue) -> None:
         self.goto_combo.clear()
@@ -463,6 +642,10 @@ class InspectorPanel(QWidget):
             self.loop_count: loop_rows,
             self.loop_then: finite,
             self.goto_combo: goto,
+            self.group_combo: playable,
+            self.output_combo: cue is not None and cue.cue_type.is_visual and not sep,
+            self.track_table: timed and media and len(cue.media.audio_tracks) > 0,
+            self.device_combo: timed and media,
         })
 
     def _update_tc_labels(self) -> None:
@@ -586,9 +769,12 @@ class MainWindow(QMainWindow):
         self._last_preview = 0.0
         self._preview_idle_done = False
         self._last_status = PlaybackStatus()
+        self.recent = RecentFiles()
 
         self.engine = PlaybackEngine(self)
-        self.output = OutputWindow(self.engine)
+        self.hub = RenderHub(self.engine, self)
+        self.outputs: dict[str, OutputWindow] = {}  # output id -> window (created per show)
+        self._preview_id = self.show_doc.main_output.id
         self.thumbs = ThumbnailManager(self)
 
         self._build_actions()
@@ -601,7 +787,6 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self._keys = TransportKeyFilter(self)
         QApplication.instance().installEventFilter(self._keys)
-        self.output.show_windowed()
 
         self._preview_timer = QTimer(self)
         self._preview_timer.setInterval(1000 // PREVIEW_FPS)
@@ -627,6 +812,16 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Playback disabled: libmpv not found — see the banner above.")
         else:
             self.statusBar().showMessage(f"Video engine ready · libmpv: {self.engine.libmpv_status.library_path}", 8000)
+
+    @property
+    def output(self) -> OutputWindow:
+        """The main output window (Phase 1/2 API)."""
+        win = self.outputs.get(self.show_doc.main_output.id)
+        return win if win is not None else next(iter(self.outputs.values()))
+
+    @property
+    def preview_output(self) -> OutputWindow:
+        return self.outputs.get(self._preview_id) or self.output
 
     # ================================================================ actions
     def _action(self, text: str, slot, key_hint: str = "", *, shortcut=None, tip: str = "") -> QAction:
@@ -669,8 +864,10 @@ class MainWindow(QMainWindow):
         self.act_panic = self._action("PANIC / Fade to Black", self.panic, "F12",
                                       tip="Fade output and audio to black (F12 / Shift+Esc). Press twice to cut.")
 
-        self.act_output_show = self._action("Bring Output Window to Front", self._raise_output)
-        self.act_test_card = self._action("Show &Test Card", self.toggle_test_card, shortcut="Ctrl+T")
+        self.act_output_show = self._action("Bring Output Windows to Front", self._raise_output)
+        self.act_configure_outputs = self._action("&Configure Outputs…", self.configure_outputs,
+                                                  shortcut="Ctrl+Shift+O")
+        self.act_test_card = self._action("Show &Test Card on All Outputs", self.toggle_test_card, shortcut="Ctrl+T")
         self.act_test_card.setCheckable(True)
         self.act_test_card_settings = self._action("Test Card &Settings…", self.edit_test_card)
 
@@ -684,12 +881,16 @@ class MainWindow(QMainWindow):
                 else:
                     menu.addAction(a)
 
-        fill(mb.addMenu("&File"), (self.act_new, self.act_open, None, self.act_save, self.act_save_as, None, self.act_quit))
+        file_menu = mb.addMenu("&File")
+        fill(file_menu, (self.act_new, self.act_open))
+        self.recent_menu = file_menu.addMenu("Open &Recent")
+        self.recent_menu.aboutToShow.connect(self._populate_recent_menu)
+        fill(file_menu, (None, self.act_save, self.act_save_as, None, self.act_quit))
         fill(mb.addMenu("&Edit"), (self.act_add_media, self.act_add_blackout, self.act_add_pause,
                                    self.act_add_separator, None, self.act_remove))
         fill(mb.addMenu("&Playback"), (self.act_go, self.act_play_pause, self.act_stop, None,
                                        self.act_prev, self.act_next, None, self.act_panic))
-        self.output_menu = mb.addMenu("&Output")
+        self.output_menu = mb.addMenu("&Outputs")
         self.output_menu.aboutToShow.connect(self._populate_output_menu)
         m = mb.addMenu("&Help")
         m.addAction(self._action("Video Engine (libmpv) Setup…", self.show_libmpv_help))
@@ -739,6 +940,10 @@ class MainWindow(QMainWindow):
         left_lay = QVBoxLayout(left)
         left_lay.setContentsMargins(0, 0, 0, 0)
         left_lay.addLayout(toolbar)
+        self.group_strip = GroupStrip()
+        self.group_strip.stopRequested.connect(self.engine.stop_group)
+        self.group_strip.filterChanged.connect(self.table.apply_group_filter)
+        left_lay.addWidget(self.group_strip)
         left_lay.addWidget(self.table, 1)
 
         self.inspector = InspectorPanel(self.thumbs)
@@ -825,23 +1030,34 @@ class MainWindow(QMainWindow):
         t.setObjectName("sectionTitle")
         hdr.addWidget(t)
         hdr.addStretch(1)
-        hdr.addWidget(QLabel("Output:"))
+        self.preview_combo = QComboBox()
+        self.preview_combo.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.preview_combo.setToolTip("Output shown in this confidence monitor")
+        self.preview_combo.activated.connect(self._on_preview_combo)
+        hdr.addWidget(self.preview_combo)
+        hdr.addWidget(QLabel("on"))
         self.output_combo = QComboBox()
-        self.output_combo.setMinimumWidth(240)
+        self.output_combo.setMinimumWidth(200)
+        self.output_combo.setToolTip("Display the previewed output is sent to")
         self.output_combo.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.output_combo.activated.connect(self._on_output_combo)
         hdr.addWidget(self.output_combo)
         self.card_btn = QPushButton("Test Card")
         self.card_btn.setCheckable(True)
         self.card_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.card_btn.setToolTip("Show the broadcast test card on the PGM output (Ctrl+T)")
+        self.card_btn.setToolTip("Show the broadcast test card on every output (Ctrl+T)")
         self.card_btn.clicked.connect(self.toggle_test_card)
         hdr.addWidget(self.card_btn)
         show_btn = QPushButton("Show")
         show_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        show_btn.setToolTip("Bring the PGM output window to the front")
+        show_btn.setToolTip("Bring the output windows to the front")
         show_btn.clicked.connect(self._raise_output)
         hdr.addWidget(show_btn)
+        cfg_btn = QPushButton("Outputs…")
+        cfg_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        cfg_btn.setToolTip("Configure outputs, playback groups and canvas mapping (Ctrl+Shift+O)")
+        cfg_btn.clicked.connect(self.configure_outputs)
+        hdr.addWidget(cfg_btn)
         grid.addLayout(hdr, 0, 0, 1, 2)
 
         self.preview = QLabel()
@@ -936,6 +1152,7 @@ class MainWindow(QMainWindow):
         e.cueFinished.connect(self._on_cue_state_changed)
         e.autoContinue.connect(self._on_auto_continue)
         e.errorOccurred.connect(self._on_engine_error)
+        e.groupStatusChanged.connect(self.group_strip.set_status)
 
     def _set_text(self, label: QLabel, text: str) -> None:
         if label.text() != text:
@@ -1058,8 +1275,7 @@ class MainWindow(QMainWindow):
 
     def _on_auto_continue(self, cue_id: str) -> None:
         cue = self.show_doc.cues.get(cue_id)
-        current = self.engine.current_cue
-        if cue is None or current is None or current.id != cue_id:
+        if cue is None or not self.engine.is_current(cue_id):
             return
         target = self.show_doc.cues.follow_target(cue)
         if target is not None:
@@ -1070,7 +1286,7 @@ class MainWindow(QMainWindow):
         if not self.isVisible() or self.isMinimized():
             return
         eng = self.engine
-        card = self.output.compositor.test_card is not None
+        card = self.preview_output.compositor.test_card is not None
         busy = eng.is_active or eng.is_animating or card
         now = time.monotonic()
         if not busy:
@@ -1086,7 +1302,7 @@ class MainWindow(QMainWindow):
         self._last_preview = now
         target = self.preview.contentsRect().size()
         dpr = self.preview.devicePixelRatioF()
-        img: QImage = self.output.compositor.grab_preview(QSize(int(target.width() * dpr), int(target.height() * dpr)))
+        img: QImage = self.preview_output.compositor.grab_preview(QSize(int(target.width() * dpr), int(target.height() * dpr)))
         if img.isNull():
             return
         if img.width() > target.width() * dpr + 1 or img.height() > target.height() * dpr + 1:
@@ -1142,11 +1358,17 @@ class MainWindow(QMainWindow):
     def _fire(self, cue: Cue) -> None:
         if not cue.is_playable:
             return
+        cues = self.show_doc.cues
         start = self._armed[1] if self._armed and self._armed[0] == cue.id else 0.0
-        target = self.show_doc.cues.follow_target(cue)
-        if self.engine.go(cue, target, start_fraction=start):
+        chain = cues.linked_chain(cue)
+        if len(chain) > 1:  # "Fire with next": start every linked cue in sync
+            items = [(c, cues.follow_target(c), start if c is cue else 0.0) for c in chain]
+            ok = self.engine.go_linked(items)
+        else:
+            ok = self.engine.go(cue, cues.follow_target(cue), start_fraction=start)
+        if ok:
             self._armed = None
-            self.show_doc.cues.advance_from(cue.id)
+            cues.advance_from(chain[-1].id)
             self._standby_changed()
 
     def stop(self) -> None:
@@ -1156,7 +1378,7 @@ class MainWindow(QMainWindow):
         self.engine.toggle_pause()
 
     def panic(self) -> None:
-        if self.output.compositor.test_card is not None:
+        if self._any_test_card():
             self.toggle_test_card(False)
         self.engine.panic(self.show_doc.panic_fade)
 
@@ -1180,6 +1402,7 @@ class MainWindow(QMainWindow):
         self._set_text(self.standby_label, f"NEXT: {cues.number_of(cue.id)}. {cue.name}" if cue else "NEXT: — (end of list)")
         if idx >= 0:
             self.table.scrollTo(self.table_model.index(idx, 0))
+        self.table.apply_group_filter(self.group_strip.filter.currentData())  # rows may have changed
 
     # ============================================================== cue edits
     def _selected_insert_row(self) -> int:
@@ -1236,6 +1459,8 @@ class MainWindow(QMainWindow):
         cue.trim = cue.trim.clamped(meta.duration)
         if cue.cue_type is CueType.VIDEO and not meta.has_video and meta.has_audio:
             cue.cue_type = CueType.AUDIO
+        if len(meta.audio_tracks) > 1:
+            cue.ensure_track_settings()  # multi-track file: explicit per-track choices
         self.table_model.refresh_cue(cue_id)
         if self.inspector.cue is cue:
             self.inspector.set_cue(cue, self.show_doc.cues)
@@ -1352,7 +1577,14 @@ class MainWindow(QMainWindow):
         return f"Display {number}: {screen.name()} — {g.width()}×{g.height()}{primary}"
 
     def _rebuild_output_selector(self, *_args) -> None:
-        current = self.output.screen_name
+        self.preview_combo.blockSignals(True)
+        self.preview_combo.clear()
+        for o in self.show_doc.outputs:
+            self.preview_combo.addItem(o.name, o.id)
+        self.preview_combo.setCurrentIndex(max(0, self.preview_combo.findData(self._preview_id)))
+        self.preview_combo.setVisible(len(self.show_doc.outputs) > 1)
+        self.preview_combo.blockSignals(False)
+        current = self.preview_output.screen_name if self.outputs else None
         self.output_combo.blockSignals(True)
         self.output_combo.clear()
         self.output_combo.addItem("Windowed (Test Mode)", None)
@@ -1362,52 +1594,125 @@ class MainWindow(QMainWindow):
         self.output_combo.setCurrentIndex(max(0, idx))
         self.output_combo.blockSignals(False)
 
+    def _on_preview_combo(self, index: int) -> None:
+        self._preview_id = self.preview_combo.itemData(index) or self.show_doc.main_output.id
+        self._preview_idle_done = False
+        self._rebuild_output_selector()
+
     def _on_screen_removed(self, screen: QScreen) -> None:
-        if self.output.screen_name == screen.name():
-            self.output.show_windowed()
-            self.statusBar().showMessage(
-                f"Output display '{screen.name()}' disconnected — PGM moved to windowed test mode.", 10000
-            )
+        for win in self.outputs.values():
+            if win.screen_name == screen.name():
+                win.show_windowed(list(self.outputs).index(win.output_id))
+                self.statusBar().showMessage(
+                    f"Display '{screen.name()}' disconnected — '{win.name}' moved to windowed test mode.", 10000
+                )
         QTimer.singleShot(0, self._rebuild_output_selector)
 
     def _on_output_combo(self, index: int) -> None:
-        self._assign_output(self.output_combo.itemData(index))
+        self._assign_output(self.output_combo.itemData(index), self._preview_id)
 
-    def _assign_output(self, screen_name: str | None) -> None:
+    def _assign_output(self, screen_name: str | None, output_id: str | None = None) -> None:
+        """Send an output (default: the main one) to a display, or windowed."""
+        cfg = self.show_doc.output(output_id) or self.show_doc.main_output
+        win = self.outputs.get(cfg.id)
+        if win is None:
+            return
         screen = next((s for s in QGuiApplication.screens() if s.name() == screen_name), None)
         if screen_name is None or screen is None:
-            self.output.show_windowed()
+            win.show_windowed(list(self.outputs).index(cfg.id))
         else:
             if len(QGuiApplication.screens()) == 1:
                 ok = QMessageBox.question(
                     self, "Fullscreen on operator display?",
-                    "Only one display is connected. Sending the PGM output fullscreen will cover "
-                    "this console (Esc twice / F12 still work; use the Output menu to return).\n\n"
+                    "Only one display is connected. Sending an output fullscreen will cover "
+                    "this console (Esc twice / F12 still work; use the Outputs menu to return).\n\n"
                     "Continue?",
                 )
                 if ok != QMessageBox.StandardButton.Yes:
                     self._rebuild_output_selector()
                     return
-            self.output.show_on_screen(screen)
+            other = next((w for w in self.outputs.values() if w is not win and w.screen_name == screen.name()), None)
+            if other is not None:  # one fullscreen output per display: the other goes windowed
+                other.show_windowed(list(self.outputs).index(other.output_id))
+                oc = self.show_doc.output(other.output_id)
+                if oc is not None:
+                    oc.screen_name = None
+            win.show_on_screen(screen)
             self.activateWindow()
-        if self.show_doc.output_screen != screen_name:
-            self.show_doc.output_screen = screen_name if screen else None
+        new = screen_name if screen else None
+        if cfg.screen_name != new:
+            cfg.screen_name = new
+            self.show_doc.normalise()
             self._mark_dirty()
         self._rebuild_output_selector()
+
+    def _sync_outputs(self, warn_missing: bool = False) -> None:
+        """Create / rename / place / remove output windows to match the show."""
+        show = self.show_doc
+        wanted = [o.id for o in show.outputs]
+        for oid in [k for k in self.outputs if k not in wanted]:
+            win = self.outputs.pop(oid)
+            win.compositor.set_test_card(None)
+            win.compositor.release()
+            self.hub.forget_output(oid)
+            win.allow_close()
+            win.close()
+            win.deleteLater()
+        missing = []
+        for index, cfg in enumerate(show.outputs):
+            win = self.outputs.get(cfg.id)
+            if win is None:
+                win = OutputWindow(self.engine, self.hub, cfg.id, cfg.name, show.instance_name)
+                self.outputs[cfg.id] = win
+            win.set_names(cfg.name, show.instance_name)
+            screen = next((s for s in QGuiApplication.screens() if s.name() == cfg.screen_name), None)
+            if cfg.screen_name and screen is None:
+                missing.append(f"{cfg.name} ({cfg.screen_name})")
+            if screen is not None and len(QGuiApplication.screens()) > 1:
+                if win.screen_name != screen.name() or not win.isVisible():
+                    win.show_on_screen(screen)
+            elif not win.is_windowed or not win.isVisible():
+                win.show_windowed(index)
+            card = show.test_card if cfg.test_card else None
+            if (win.compositor.test_card is None) != (card is None):
+                win.compositor.set_test_card(card)
+        # Keep the dict in show order (main first).
+        self.outputs = {oid: self.outputs[oid] for oid in wanted}
+        if self._preview_id not in self.outputs:
+            self._preview_id = show.main_output.id
+        self._sync_card_buttons()
+        self._rebuild_output_selector()
+        self.activateWindow()
+        if missing and warn_missing:
+            self.statusBar().showMessage(
+                "Saved display not connected — using windowed mode for: " + ", ".join(missing), 8000)
 
     def _populate_output_menu(self) -> None:
         m = self.output_menu
         m.clear()
-        windowed = m.addAction("Windowed Test Mode")
-        windowed.setCheckable(True)
-        windowed.setChecked(self.output.is_windowed)
-        windowed.triggered.connect(lambda: self._assign_output(None))
+        m.addAction(self.act_configure_outputs)
         m.addSeparator()
-        for i, screen in enumerate(QGuiApplication.screens(), start=1):
-            act = m.addAction(self._screen_label(screen, i))
-            act.setCheckable(True)
-            act.setChecked(self.output.screen_name == screen.name())
-            act.triggered.connect(lambda _c=False, n=screen.name(): self._assign_output(n))
+        screens = QGuiApplication.screens()
+        for cfg in self.show_doc.outputs:
+            win = self.outputs.get(cfg.id)
+            if win is None:
+                continue
+            sub = m.addMenu(f"{cfg.name}  —  {win.screen_name or 'Windowed'}")
+            windowed = sub.addAction("Windowed Test Mode")
+            windowed.setCheckable(True)
+            windowed.setChecked(win.is_windowed)
+            windowed.triggered.connect(lambda _c=False, oid=cfg.id: self._assign_output(None, oid))
+            sub.addSeparator()
+            for i, screen in enumerate(screens, start=1):
+                act = sub.addAction(self._screen_label(screen, i))
+                act.setCheckable(True)
+                act.setChecked(win.screen_name == screen.name())
+                act.triggered.connect(lambda _c=False, n=screen.name(), oid=cfg.id: self._assign_output(n, oid))
+            sub.addSeparator()
+            card = sub.addAction("Test Card")
+            card.setCheckable(True)
+            card.setChecked(win.compositor.test_card is not None)
+            card.triggered.connect(lambda on, oid=cfg.id: self.set_output_test_card(oid, on))
         m.addSeparator()
         m.addAction(self.act_test_card)
         m.addAction(self.act_test_card_settings)
@@ -1415,36 +1720,79 @@ class MainWindow(QMainWindow):
         m.addAction(self.act_output_show)
 
     def _raise_output(self) -> None:
-        if self.output.isMinimized():
-            if self.output.is_windowed:
-                self.output.showNormal()
-            else:
-                self.output.showFullScreen()
-        self.output.show()
-        self.output.raise_()
+        for win in self.outputs.values():
+            if win.isMinimized():
+                if win.is_windowed:
+                    win.showNormal()
+                else:
+                    win.showFullScreen()
+            win.show()
+            win.raise_()
 
-    def toggle_test_card(self, checked: bool | None = None) -> None:
-        # Button/action signals pass their new checked state; None means "toggle".
-        on = (self.output.compositor.test_card is None) if checked is None else bool(checked)
-        self.output.compositor.set_test_card(self.show_doc.test_card if on else None)
+    def _any_test_card(self) -> bool:
+        return any(w.compositor.test_card is not None for w in self.outputs.values())
+
+    def _sync_card_buttons(self) -> None:
+        on = self._any_test_card()
         self.card_btn.setChecked(on)
         self.act_test_card.setChecked(on)
         self._preview_idle_done = False
-        self.statusBar().showMessage("Test card ON — PGM output shows the test card." if on else "Test card off.", 4000)
+
+    def set_output_test_card(self, output_id: str, on: bool) -> None:
+        cfg = self.show_doc.output(output_id)
+        win = self.outputs.get(output_id)
+        if cfg is None or win is None:
+            return
+        cfg.test_card = on
+        win.compositor.set_test_card(self.show_doc.test_card if on else None)
+        self._sync_card_buttons()
+
+    def toggle_test_card(self, checked: bool | None = None) -> None:
+        # Button/action signals pass their new checked state; None means "toggle".
+        on = (not self._any_test_card()) if checked is None else bool(checked)
+        for oid in list(self.outputs):
+            self.set_output_test_card(oid, on)
+        self.statusBar().showMessage("Test card ON — every output shows its test card." if on else "Test cards off.", 4000)
 
     def edit_test_card(self) -> None:
         dlg = TestCardDialog(self.show_doc.test_card, self)
         if dlg.exec():
             self.show_doc.test_card = dlg.settings()
             self._mark_dirty()
-            if self.output.compositor.test_card is not None:
-                self.output.compositor.set_test_card(self.show_doc.test_card)
+            for win in self.outputs.values():
+                if win.compositor.test_card is not None:
+                    win.compositor.set_test_card(self.show_doc.test_card)
+
+    def configure_outputs(self) -> None:
+        dlg = OutputManagerDialog(self.show_doc, self.engine.audio_devices(), self)
+        dlg.applied.connect(self._on_routing_applied)
+        dlg.exec()
+
+    def _on_routing_applied(self) -> None:
+        self._mark_dirty()
+        self._refresh_routing()
+        self._sync_outputs()
+        self.engine.frameDirty.emit()  # layouts changed: recomposite now
+        self.statusBar().showMessage(
+            f"Outputs updated — {len(self.show_doc.outputs)} output(s), {len(self.show_doc.groups)} group(s), "
+            f"{self.show_doc.group_mode.label} mode.", 6000)
+
+    def _refresh_routing(self) -> None:
+        """Push the show's groups / outputs to the engine, table, strip and inspector."""
+        show = self.show_doc
+        self.engine.configure(show)
+        self.table_model.group_lookup = show.group
+        self.table_model.output_name = lambda oid: (show.output(oid).name if show.output(oid) else None)
+        self.table_model.refresh_all()
+        self.group_strip.set_groups(show.groups)
+        for gid in show.groups:
+            self.group_strip.set_status(gid.id, self.engine.group_status(gid.id))
+        self.inspector.set_context(show, self.engine.audio_devices())
+        self._update_title()
 
     # ============================================================ show files
     def _set_show(self, show: Show, path: Path | None) -> None:
         self.engine.hard_stop()
-        if self.output.compositor.test_card is not None:
-            self.toggle_test_card(False)
         show.cues.reset_states()
         self.show_doc = show
         self.show_path = path
@@ -1453,17 +1801,9 @@ class MainWindow(QMainWindow):
         self.table_model.set_cue_list(show.cues)
         self.inspector.set_cue(None, show.cues)
         self._dirty = False
-        self._update_title()
+        self._refresh_routing()
         self._standby_changed()
-        if show.output_screen:
-            if any(s.name() == show.output_screen for s in QGuiApplication.screens()):
-                self._assign_output(show.output_screen)
-                self._dirty = False
-                self._update_title()
-            else:
-                self.statusBar().showMessage(
-                    f"Saved output display '{show.output_screen}' is not connected — using windowed mode.", 8000
-                )
+        self._sync_outputs(warn_missing=True)
 
     def _mark_dirty(self) -> None:
         if not self._dirty:
@@ -1472,7 +1812,9 @@ class MainWindow(QMainWindow):
 
     def _update_title(self) -> None:
         name = self.show_path.stem if self.show_path else self.show_doc.name
-        self.setWindowTitle(f"{name}[*] — {__app_name__}")
+        instance = self.show_doc.instance_name
+        suffix = __app_name__ if instance == __app_name__ else f"{instance} ({__app_name__})"
+        self.setWindowTitle(f"{name}[*] — {suffix}")
         self.setWindowModified(self._dirty)
 
     def _confirm_discard(self) -> bool:
@@ -1498,6 +1840,36 @@ class MainWindow(QMainWindow):
         if path:
             self.open_show(Path(path))
 
+    def _populate_recent_menu(self) -> None:
+        m = self.recent_menu
+        m.clear()
+        self.recent.prune_missing()  # moved / deleted shows drop off the list
+        paths = self.recent.paths()
+        for i, p in enumerate(paths, start=1):
+            label = f"&{i % 10}  {Path(p).name}" if i <= 10 else Path(p).name
+            act = m.addAction(label)
+            act.setToolTip(p)
+            act.setStatusTip(p)
+            act.triggered.connect(lambda _c=False, path=p: self.open_recent(path))
+        if not paths:
+            empty = m.addAction("(No recent shows)")
+            empty.setEnabled(False)
+        m.addSeparator()
+        clear = m.addAction("Clear Recent", self.clear_recent)
+        clear.setEnabled(bool(paths))
+
+    def open_recent(self, path: str) -> None:
+        if not Path(path).is_file():
+            self.recent.remove(path)
+            QMessageBox.warning(self, "Show not found", f"This show no longer exists and was removed from the list:\n{path}")
+            return
+        if self._confirm_discard():
+            self.open_show(Path(path))
+
+    def clear_recent(self) -> None:
+        self.recent.clear()
+        self.statusBar().showMessage("Recent shows cleared.", 3000)
+
     def open_show(self, path: Path) -> bool:
         try:
             show = load_show(path)
@@ -1505,6 +1877,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Could not open show", str(exc))
             return False
         self._set_show(show, path)
+        self.recent.add(path)
         playable = len(show.cues.playable_cues())
         missing = sum(1 for c in show.cues if c.media_missing)
         msg = f"Opened {path.name} — {playable} cue(s)."
@@ -1534,6 +1907,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Could not save show", str(exc))
             return False
         self.show_path = written
+        self.recent.add(written)
         self._dirty = False
         self._update_title()
         self.statusBar().showMessage(f"Saved {written}", 5000)
@@ -1608,10 +1982,13 @@ class MainWindow(QMainWindow):
         self._preview_timer.stop()
         self._info_timer.stop()
         self.engine.hard_stop()
-        self.output.compositor.set_test_card(None)
-        self.output.compositor.release()
+        for win in self.outputs.values():
+            win.compositor.set_test_card(None)
+            win.compositor.release()
+        self.hub.release()  # render contexts must go before mpv is terminated
         self.engine.shutdown()
-        self.output.allow_close()
-        self.output.close()
+        for win in self.outputs.values():
+            win.allow_close()
+            win.close()
         event.accept()
         QApplication.instance().quit()

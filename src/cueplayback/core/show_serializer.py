@@ -14,7 +14,15 @@ from pathlib import Path
 from typing import Any
 
 from cueplayback import __version__
-from cueplayback.core.cue_model import Cue, CueList, Show, TestCardSettings
+from cueplayback.core.cue_model import (
+    CanvasSlice,
+    Cue,
+    CueList,
+    OutputConfig,
+    PlaybackGroup,
+    Show,
+    TestCardSettings,
+)
 
 _PATH_FIELDS = ("media_path", "thumbnail_path")
 
@@ -23,6 +31,9 @@ FILE_FILTER = f"CuePlayback Show (*{FILE_EXTENSION})"
 FORMAT_ID = "cueplayback-show"
 FORMAT_VERSION = 2  # v2 (Phase 2) adds speed, loops, goto, in/out transitions,
 #                     separators, thumbnails and test card settings. v1 files still load.
+FORMAT_REVISION = 3  # Phase 3 data (groups, outputs, canvas, multi-track audio) is
+#                      *additive* to v2: a Phase 2 build still opens these files and
+#                      simply plays every cue in one group on the main output.
 
 
 class ShowFileError(Exception):
@@ -51,14 +62,25 @@ def show_to_dict(show: Show, show_path: str | Path | None = None) -> dict[str, A
     return {
         "format": FORMAT_ID,
         "version": FORMAT_VERSION,
+        "format_revision": FORMAT_REVISION,
         "app_version": __version__,
         "show": {
             "name": show.name,
             "panic_fade": show.panic_fade,
-            "output_screen": show.output_screen,
+            "output_screen": show.main_output.screen_name,
             "notes": show.notes,
             "standby_index": show.cues.standby_index,
             "test_card": show.test_card.to_dict(),
+            "instance_name": show.instance_name,
+            "group_mode": show.group_mode.value,
+            "groups": [g.to_dict() for g in show.groups],
+            "outputs": [o.to_dict() for o in show.outputs],
+            "canvas": {
+                "width": show.canvas_width,
+                "height": show.canvas_height,
+                "slices": [sl.to_dict() for sl in show.canvas_slices],
+            },
+            "composite_output": show.composite_output,
         },
         "cues": cues,
     }
@@ -114,6 +136,15 @@ def show_from_dict(data: Any, show_path: str | Path | None = None) -> Show:
     standby = meta.get("standby_index", 0)
     if isinstance(standby, int):
         cue_list.set_standby(standby)
+    def _objects(key: str, factory) -> list:
+        raw = meta.get(key)
+        return [obj for obj in (factory(x) for x in raw) if obj is not None] if isinstance(raw, list) else []
+
+    canvas = meta.get("canvas") if isinstance(meta.get("canvas"), dict) else {}
+    groups = _objects("groups", PlaybackGroup.from_dict) or [PlaybackGroup(1)]
+    outputs = _objects("outputs", OutputConfig.from_dict) or [OutputConfig()]
+    slices = [sl for sl in (CanvasSlice.from_dict(x) for x in (canvas.get("slices") or [])
+                            if isinstance(canvas.get("slices"), list)) if sl is not None]
     return Show(
         name=str(meta.get("name") or (Path(show_path).stem if show_path else "Untitled Show")),
         cues=cue_list,
@@ -121,6 +152,14 @@ def show_from_dict(data: Any, show_path: str | Path | None = None) -> Show:
         output_screen=meta.get("output_screen") or None,
         notes=str(meta.get("notes", "")),
         test_card=TestCardSettings.from_dict(meta.get("test_card")),
+        instance_name=meta.get("instance_name") or "CuePlayback",
+        group_mode=meta.get("group_mode") or "composite",
+        groups=groups,
+        outputs=outputs,
+        canvas_width=canvas.get("width", 3840),
+        canvas_height=canvas.get("height", 1080),
+        canvas_slices=slices,
+        composite_output=meta.get("composite_output"),
     )
 
 

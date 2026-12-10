@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from cueplayback.core.cue_model import MediaMetadata
+from cueplayback.core.cue_model import AudioTrackInfo, MediaMetadata
 from cueplayback.utils.paths import find_executable
 
 log = logging.getLogger(__name__)
@@ -93,6 +93,19 @@ def parse_ffprobe_json(data: dict[str, Any]) -> MediaMetadata:
         meta.channel_layout = audio.get("channel_layout") or None
         meta.sample_rate = _int_or_none(audio.get("sample_rate"))
     meta.bit_rate = _int_or_none(fmt.get("bit_rate"))
+    # Every audio stream, numbered like mpv's audio track ids (1-based, stream order).
+    audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
+    meta.audio_tracks = [
+        AudioTrackInfo(
+            index=i,
+            codec=s.get("codec_name"),
+            channels=_int_or_none(s.get("channels")),
+            channel_layout=s.get("channel_layout") or None,
+            language=_clean((s.get("tags") or {}).get("language")) if (s.get("tags") or {}).get("language") != "und" else None,
+            title=(s.get("tags") or {}).get("title") or None,
+        )
+        for i, s in enumerate(audio_streams, start=1)
+    ]
     return meta
 
 

@@ -177,6 +177,10 @@ class Deck:
         self.plays_done = 0
         self._last_pos: float | None = None
         self.lead_time = 0.0
+        self.cross_group = False  # follow target plays in another group: run our own Out
+        self.hold_start = False  # linked GO: loaded paused, started in sync by the engine
+        self.track_gain = 1.0  # single selected audio track's gain (folded into volume)
+        self.owner: int | None = None  # playback group currently using this deck
         self.outgoing: list[Deck] = []
         self.load_started = 0.0
         self.pending_seek: float | None = None
@@ -269,8 +273,10 @@ class Deck:
         trim = cue.trim.clamped(media_dur) if cue else Trim()
         return trim.in_point, trim.end_point(media_dur)
 
-    def load(self, cue: Cue, start_fraction: float = 0.0) -> None:
+    def load(self, cue: Cue, start_fraction: float = 0.0, *, audio_device: str | None = None,
+             crop: str = "", hold_start: bool = False) -> None:
         self.cue = cue
+        self.hold_start = hold_start
         self.phase = DeckPhase.LOADING
         self.opacity = 0.0
         self.gain = 0.0
@@ -307,23 +313,42 @@ class Deck:
             loop = "inf" if cue.loop_count is None else (str(cue.loop_count - 1) if cue.loop_count > 1 else "no")
         else:
             loop = "no"
-        self._set("pause", "no")
+        self._set("pause", "yes" if hold_start else "no")
         self._set("volume", "0")
         self._set("start", f"{start:.3f}" if start > 0 else "none")
         self._set("end", f"{trim.out_point:.3f}" if trim.out_point else "none")
         self._set("loop-file", loop)
         self._set("vid", "auto" if cue.cue_type.is_visual else "no")
         self._set("image-display-duration", "inf")
-        self.sync_params()
+        self.sync_params(audio_device=audio_device, crop=crop)
         self.player.command("loadfile", cue.media_path, "replace")
 
-    def sync_params(self) -> None:
-        """Push live-editable cue parameters (speed / pitch) to mpv when they change."""
+    def sync_params(self, *, audio_device: str | None = None, crop: str = "") -> None:
+        """Push live-editable parameters to mpv; only values that changed are sent."""
         cue = self.cue
         if cue is None:
             return
         self._set_cached("speed", f"{cue.speed:.3f}")
         self._set_cached("audio-pitch-correction", "yes" if cue.pitch_correction else "no")
+        self._set_cached("audio-device", audio_device or "auto")
+        if cue.cue_type.is_visual:
+            self._set_cached("video-crop", crop)
+        self._sync_audio_tracks(cue)
+
+    def _sync_audio_tracks(self, cue: Cue) -> None:
+        """Select / mix the cue's embedded audio tracks.
+
+        One audible track -> ``aid`` (its gain folded into the volume); several ->
+        an audio-only ``lavfi-complex`` graph (video selection is untouched).
+        """
+        mode, tracks = cue.audio_plan()
+        self.track_gain = tracks[0][1] if mode == "single" else 1.0
+        if mode == "mix":
+            self._set_cached("lavfi-complex", cue.audio_graph())
+            self._applied.pop("aid", None)  # the graph owns the audio tracks now
+            return
+        self._set_cached("lavfi-complex", "")
+        self._set_cached("aid", {"default": "auto", "none": "no"}.get(mode) or str(tracks[0][0]))
 
     def stop(self) -> None:
         if self.phase is not DeckPhase.IDLE:
@@ -337,6 +362,8 @@ class Deck:
         self.wipe_anchor = None
         self.outgoing = []
         self.paused = False
+        self.hold_start = False
+        self.cross_group = False
 
     def set_paused(self, paused: bool) -> None:
         if not self.active or self.paused == paused:
@@ -351,7 +378,7 @@ class Deck:
     def apply_volume(self, master: float) -> None:
         if not self.active or self.cue is None:
             return
-        self._set_cached("volume", f"{100.0 * self.cue.volume * self.gain * master:.1f}")
+        self._set_cached("volume", f"{100.0 * self.cue.volume * self.gain * master * self.track_gain:.1f}")
 
     def seek_media(self, target: float, exact: bool) -> None:
         """Non-blocking seek: the UI thread never waits for the decoder."""
@@ -435,7 +462,10 @@ class _Hold:
     done: bool = False
 
 
-class PlaybackEngine(QObject):
+class GroupEngine(QObject):
+    """One playback group: the A/B deck transition logic of Phase 2, with decks
+    borrowed from the shared ``PlayerPool`` only while they hold a file."""
+
     statusChanged = Signal(object)  # PlaybackStatus
     cueStarted = Signal(str)  # cue id
     cueFinished = Signal(str)  # cue id
@@ -443,24 +473,15 @@ class PlaybackEngine(QObject):
     frameDirty = Signal()  # compositor should repaint (transitions in progress)
     errorOccurred = Signal(str)
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    MAX_DECKS = 2  # incoming + outgoing during a transition
+
+    def __init__(self, group_id: int, pool: "PlayerPool", env: Callable[[Cue], dict[str, Any]] | None = None,
+                 parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self.mpv_module: ModuleType | None
-        self.mpv_module, self.libmpv_status = load_mpv()
-        self.decks: list[Deck] = []
-        if self.mpv_module is not None:
-            try:
-                self.decks = [Deck("A", self._create_player()), Deck("B", self._create_player())]
-            except Exception as exc:  # noqa: BLE001
-                log.exception("Could not create mpv players")
-                for deck in self.decks:
-                    deck.player.terminate()
-                self.decks = []
-                self.mpv_module = None
-                self.libmpv_status = LibmpvStatus(
-                    False, self.libmpv_status.library_path, f"libmpv failed to initialise: {exc}",
-                    self.libmpv_status.searched,
-                )
+        self.group_id = group_id
+        self.pool = pool
+        self._env = env or (lambda _cue: {})
+        self.decks: list[Deck] = []  # decks this group currently owns
 
         self.master = 1.0
         self._master_fade: Fade | None = None
@@ -472,6 +493,7 @@ class PlaybackEngine(QObject):
         self._hold: _Hold | None = None
         self._paused = False
         self._scrubbing = False
+        self._hold_cross = False
         self._z = 0
         self._last_status_emit = 0.0
 
@@ -480,35 +502,13 @@ class PlaybackEngine(QObject):
         self._timer.setInterval(ACTIVE_TICK_MS)
         self._timer.timeout.connect(self._tick)
 
-    # ------------------------------------------------------------------ setup
-    def _create_player(self):
-        mpv = self.mpv_module
-        return mpv.MPV(
-            vo="libmpv",
-            hwdec="auto-safe",
-            keep_open="yes",
-            idle="yes",
-            hr_seek="yes",
-            audio_display="no",
-            input_default_bindings=False,
-            input_vo_keyboard=False,
-            loglevel="warn",
-            log_handler=self._mpv_log,
-        )
-
-    @staticmethod
-    def _mpv_log(level: str, prefix: str, text: str) -> None:
-        msg = f"mpv[{prefix}] {text.rstrip()}"
-        if level in ("fatal", "error"):
-            log.error(msg)
-        elif level == "warn":
-            log.warning(msg)
-        else:
-            log.debug(msg)
-
     @property
     def available(self) -> bool:
-        return bool(self.decks)
+        return self.pool.available
+
+    @property
+    def libmpv_status(self) -> LibmpvStatus:
+        return self.pool.libmpv_status
 
     @property
     def is_active(self) -> bool:
@@ -537,7 +537,7 @@ class PlaybackEngine(QObject):
 
     def _wake(self) -> None:
         """(Re)start the engine timer at the rate the current state needs."""
-        if not self.decks:
+        if not self.pool.available:
             return
         playing = any(d.active and not d.paused for d in self.decks) or (
             self._hold is not None and not self._hold.done and not self._paused
@@ -552,8 +552,12 @@ class PlaybackEngine(QObject):
         return any(d.phase is DeckPhase.LOADING for d in self.decks)
 
     # --------------------------------------------------------------- transport
-    def go(self, cue: Cue, next_cue: Cue | None = None, start_fraction: float = 0.0) -> bool:
-        """Fire ``cue``. ``next_cue`` is its follow target (used to pre-roll transitions)."""
+    def go(self, cue: Cue, next_cue: Cue | None = None, start_fraction: float = 0.0,
+           hold_start: bool = False) -> bool:
+        """Fire ``cue``. ``next_cue`` is its follow target (used to pre-roll transitions).
+
+        ``hold_start``: load paused and wait for ``release_held()`` (linked multi-group GO).
+        """
         if not cue.is_playable:
             return False
         if not self.available:
@@ -574,19 +578,20 @@ class PlaybackEngine(QObject):
         final = cue.end_action
         if final in (FollowAction.AUTO_CONTINUE, FollowAction.GOTO) and next_cue is None:
             final = FollowAction.STOP
+        self._hold_cross = next_cue is not None and next_cue.group != cue.group
 
         if cue.cue_type is CueType.BLACKOUT:
             t = cue.transition
-            for deck in self.decks:
+            for deck in list(self.decks):
                 if deck.active:
                     self._retire(deck, t.effective_fade_in, t.type)
             self._start_hold(cue, FollowAction.STOP if final is FollowAction.LOOP else final, start_fraction)
         elif cue.cue_type is CueType.PAUSE:
-            for deck in self.decks:
+            for deck in list(self.decks):
                 deck.set_paused(True)
             self._start_hold(cue, FollowAction.STOP if final is FollowAction.LOOP else final, start_fraction)
         else:
-            self._start_media(cue, final, next_cue, start_fraction)
+            self._start_media(cue, final, next_cue, start_fraction, hold_start)
         self.frameDirty.emit()
         self._wake()
         self._emit_status(force=True)
@@ -603,15 +608,22 @@ class PlaybackEngine(QObject):
         self._wake()
         self._emit_status(force=True)
 
-    def stop(self) -> None:
+    @property
+    def all_fading(self) -> bool:
+        return all(d.phase in (DeckPhase.FADING_OUT, DeckPhase.IDLE) for d in self.decks) and self._hold is None
+
+    def stop(self, soft_only: bool = False) -> None:
         """Take everything out with each cue's Out transition. Press twice for an instant stop."""
         if not self.is_active:
             return
-        if all(d.phase in (DeckPhase.FADING_OUT, DeckPhase.IDLE) for d in self.decks) and self._hold is None:
+        if self.all_fading:
+            if soft_only:
+                return
+
             self.hard_stop()
             return
         self._finish_hold()
-        for deck in self.decks:
+        for deck in list(self.decks):
             if deck.phase is DeckPhase.LOADING:
                 self._stop_deck(deck)
             elif deck.phase is DeckPhase.LIVE and deck.cue is not None:
@@ -638,7 +650,7 @@ class PlaybackEngine(QObject):
         self.white = 0.0
         self._dip_victims = []
         self._finish_hold()
-        for deck in self.decks:
+        for deck in list(self.decks):
             self._stop_deck(deck)
         self.master = 1.0
         self._paused = False
@@ -688,14 +700,7 @@ class PlaybackEngine(QObject):
         return True
 
     def shutdown(self) -> None:
-        """Terminate the mpv cores. Render contexts must already be freed."""
         self._timer.stop()
-        for deck in self.decks:
-            try:
-                deck.player.terminate()
-            except Exception:  # noqa: BLE001
-                pass
-        self.decks = []
 
     # ----------------------------------------------------------- compositor API
     def draw_layers(self) -> list[Layer]:
@@ -717,17 +722,32 @@ class PlaybackEngine(QObject):
     def white_level(self) -> float:
         return self.white * self.master
 
-    def render_decks(self) -> list[Deck]:
-        """Decks with a loaded file (mpv must be rendered to keep its video output flowing)."""
-        return [d for d in self.decks if d.active and d.render_context is not None]
+    @property
+    def live_cue(self) -> Cue | None:
+        """The newest cue on air in this group (for placement of overlays)."""
+        if self._live is not None and self._live.cue is not None and self._live.active:
+            return self._live.cue
+        on_air = [d for d in self.decks if d.active and d.cue is not None]
+        return max(on_air, key=lambda d: d.z).cue if on_air else None
 
-    def on_render_contexts_recreated(self) -> None:
-        for deck in self.decks:
-            if deck.active and deck.visual:
-                try:
-                    deck.player.command("video-reload")
-                except Exception:  # noqa: BLE001
-                    pass
+    def has_cue(self, cue_id: str) -> bool:
+        if any(d.active and d.cue is not None and d.cue.id == cue_id for d in self.decks):
+            return True
+        return self._hold is not None and not self._hold.done and self._hold.cue.id == cue_id
+
+    def held_decks(self) -> list[Deck]:
+        return [d for d in self.decks if d.hold_start and d.phase is DeckPhase.LOADING]
+
+    def release_held(self, deck: Deck) -> None:
+        """Start a deck that was loaded paused for a linked GO (called in sync by the engine)."""
+        if deck not in self.decks or not deck.hold_start:
+            return
+        deck.hold_start = False
+        deck._set("pause", "yes" if self._paused else "no")
+        if deck.ready and deck.phase is DeckPhase.LOADING:
+            self._begin_transition(deck)
+        self.frameDirty.emit()
+        self._wake()
 
     def live_stats(self, cue_id: str | None) -> dict[str, Any] | None:
         """Real-time decoder statistics for ``cue_id`` if it is on a deck."""
@@ -753,17 +773,26 @@ class PlaybackEngine(QObject):
         return None
 
     # ---------------------------------------------------------------- internals
-    def _start_media(self, cue: Cue, final: FollowAction, next_cue: Cue | None, start_fraction: float) -> None:
+    def _start_media(self, cue: Cue, final: FollowAction, next_cue: Cue | None, start_fraction: float,
+                     hold_start: bool = False) -> None:
         # Re-use a deck that is still loading (rapid GO presses) so we never cut to black.
-        if self._live is not None and self._live.phase is DeckPhase.LOADING:
+        if self._live is not None and self._live.phase is DeckPhase.LOADING and self._live in self.decks:
             incoming = self._live
             outgoing = incoming.outgoing
             if incoming.cue is not None and incoming.cue is not cue:
                 self._mark_finished(incoming.cue)
         else:
-            incoming = next((d for d in self.decks if d is not self._live), self.decks[0])
-            if incoming.active:
-                self._stop_deck(incoming)
+            active = [d for d in self.decks if d.active]
+            if len(active) >= self.MAX_DECKS:
+                # Third GO during a transition: recycle the deck that is not the live one.
+                incoming = next((d for d in active if d is not self._live), active[0])
+                self._stop_deck(incoming, release=False)
+            else:
+                incoming = self.pool.acquire(self.group_id)
+                if incoming is None:
+                    self.errorOccurred.emit("No free video player (all playback layers are busy).")
+                    return
+                self.decks.append(incoming)
             outgoing = [d for d in self.decks if d is not incoming and d.active]
 
         self._z += 1
@@ -773,11 +802,17 @@ class PlaybackEngine(QObject):
             cue.cue_type.is_timed and cue.follow_action is FollowAction.LOOP and cue.loop_count is not None
         )
         incoming.lead_time = 0.0
+        incoming.cross_group = False
         if final in (FollowAction.AUTO_CONTINUE, FollowAction.GOTO) and next_cue is not None:
-            # Pre-roll so the follow cue's In transition completes exactly at our out point.
-            incoming.lead_time = next_cue.transition.effective_fade_in
+            if next_cue.group != cue.group:
+                # The follow cue plays in another group: run our own Out transition and
+                # hand over as it starts (that group transitions in on its own).
+                incoming.cross_group = True
+            else:
+                # Pre-roll so the follow cue's In transition completes exactly at our out point.
+                incoming.lead_time = next_cue.transition.effective_fade_in
         try:
-            incoming.load(cue, start_fraction)
+            incoming.load(cue, start_fraction, hold_start=hold_start, **self._env(cue))
         except Exception as exc:  # noqa: BLE001
             log.exception("loadfile failed")
             self.errorOccurred.emit(f"Could not load '{cue.name}': {exc}")
@@ -887,7 +922,7 @@ class PlaybackEngine(QObject):
 
         self._white_fade = Fade(self.white, 1.0, half, on_done=at_white)
 
-    def _stop_deck(self, deck: Deck) -> None:
+    def _stop_deck(self, deck: Deck, release: bool = True) -> None:
         was_active = deck.active
         cue = deck.cue
         deck.stop()
@@ -895,6 +930,15 @@ class PlaybackEngine(QObject):
             self._mark_finished(cue)
         if self._live is deck:
             self._live = None
+        if release and deck in self.decks:
+            # Back to the pool at once: another group may use it, so drop every reference.
+            self.decks.remove(deck)
+            self._dip_victims = [v for v in self._dip_victims if v is not deck]
+            if self._current is deck:
+                self._current = None
+            for other in self.decks:
+                other.outgoing = [o for o in other.outgoing if o is not deck]
+            self.pool.release(deck)
 
     def _mark_finished(self, cue: Cue) -> None:
         if cue.state is not CueState.FINISHED:
@@ -927,7 +971,7 @@ class PlaybackEngine(QObject):
 
     # --------------------------------------------------------------------- tick
     def _tick(self) -> None:
-        if not self.decks:
+        if not self.pool.available:
             self._timer.stop()
             return
         now = time.monotonic()
@@ -956,7 +1000,7 @@ class PlaybackEngine(QObject):
                     self.errorOccurred.emit(f"Could not play '{name}' (unsupported or unreadable file).")
                     self._stop_deck(deck)
                     continue
-                if deck.ready:
+                if deck.ready and not deck.hold_start:
                     self._begin_transition(deck)
                     dirty = True
 
@@ -971,7 +1015,8 @@ class PlaybackEngine(QObject):
                             fade.on_done()
             if deck.active:
                 deck.apply_volume(self.master)
-                deck.sync_params()
+                if deck.cue is not None:
+                    deck.sync_params(**self._env(deck.cue))
 
             if deck.phase is DeckPhase.LIVE and not deck.paused and not (self._scrubbing and deck is self._current):
                 deck.track_loops()
@@ -984,6 +1029,8 @@ class PlaybackEngine(QObject):
                 if hold.follow in (FollowAction.AUTO_CONTINUE, FollowAction.GOTO):
                     hold.done = True  # finished by the next GO
                     self.autoContinue.emit(hold.cue.id)
+                    if self._hold_cross:  # that GO happens in another group
+                        self._finish_hold()
                 else:
                     self._finish_hold()
 
@@ -1007,8 +1054,10 @@ class PlaybackEngine(QObject):
             eof = False  # an in-flight pre-seek "eof" must not end the cue
         if not (eof or deck.on_last_play):
             return  # more loop iterations to go
-        if deck.follow in (FollowAction.AUTO_CONTINUE, FollowAction.GOTO):
-            near_end = remaining is not None and deck.lead_time > 0 and remaining <= deck.lead_time
+        if deck.follow in (FollowAction.AUTO_CONTINUE, FollowAction.GOTO) and not deck.cross_group:
+            # A seek still in flight reports a transient position: never pre-roll on it.
+            near_end = (remaining is not None and deck.lead_time > 0 and remaining <= deck.lead_time
+                        and not deck.settling)
             if not deck.lead_sent and (eof or near_end):
                 deck.lead_sent = True
                 self.autoContinue.emit(cue.id)
@@ -1019,10 +1068,18 @@ class PlaybackEngine(QObject):
         if not deck.end_handled:
             if fade_out > 0 and remaining is not None and remaining <= fade_out and not eof:
                 deck.end_handled = True
+                self._hand_over(deck)
                 self._retire(deck, max(remaining, 0.05), out.out_type)
             elif eof:
                 deck.end_handled = True
+                self._hand_over(deck)
                 self._stop_deck(deck)
+
+    def _hand_over(self, deck: Deck) -> None:
+        """Cross-group follow: fire the follow cue as this one starts going out."""
+        if deck.cross_group and not deck.lead_sent and deck.cue is not None:
+            deck.lead_sent = True
+            self.autoContinue.emit(deck.cue.id)
 
     # ------------------------------------------------------------------ status
     def status(self) -> PlaybackStatus:
@@ -1059,3 +1116,466 @@ class PlaybackEngine(QObject):
         if force or now - self._last_status_emit >= STATUS_INTERVAL_S:
             self._last_status_emit = now
             self.statusChanged.emit(self.status())
+
+
+# --------------------------------------------------------------------------- #
+# Player pool (lazy allocation)
+# --------------------------------------------------------------------------- #
+class PlayerPool(QObject):
+    """Creates libmpv players only when a group needs one, and frees spares.
+
+    Idle players hold no file and use no CPU, but each costs memory and a render
+    context, so the pool keeps exactly ``MIN_TOTAL`` (2, the Phase 2 footprint) or,
+    when more are in use, one spare for the next GO. Extra idle players are
+    released ``TRIM_DELAY_MS`` after their group stops.
+    """
+
+    deckCreated = Signal(object)  # Deck: create its render context
+    deckReleasing = Signal(object)  # Deck: free its render context *now* (player follows)
+
+    MIN_TOTAL = 2
+    SPARE = 1
+    MAX_PLAYERS = GroupEngine.MAX_DECKS * 8 + 1
+    TRIM_DELAY_MS = 3000
+
+    def __init__(self, player_factory: Callable[[], Any] | None, status: LibmpvStatus,
+                 parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._factory = player_factory
+        self.libmpv_status = status
+        self.decks: list[Deck] = []
+        self._serial = 0
+        self.created_total = 0
+        self.released_total = 0
+        self._trim_timer = QTimer(self)
+        self._trim_timer.setSingleShot(True)
+        self._trim_timer.setInterval(self.TRIM_DELAY_MS)
+        self._trim_timer.timeout.connect(self.trim)
+
+    @property
+    def available(self) -> bool:
+        return self._factory is not None
+
+    @property
+    def idle(self) -> list[Deck]:
+        return [d for d in self.decks if d.owner is None and not d.active]
+
+    @property
+    def in_use(self) -> list[Deck]:
+        return [d for d in self.decks if d.owner is not None]
+
+    def _create(self) -> Deck | None:
+        if self._factory is None or len(self.decks) >= self.MAX_PLAYERS:
+            return None
+        self._serial += 1
+        deck = Deck(f"D{self._serial}", self._factory())
+        self.decks.append(deck)
+        self.created_total += 1
+        self.deckCreated.emit(deck)
+        return deck
+
+    def warm(self, count: int | None = None) -> None:
+        """Create the baseline players (startup: the same two Phase 2 always had)."""
+        while len(self.decks) < (self.MIN_TOTAL if count is None else count):
+            if self._create() is None:
+                break
+
+    def acquire(self, group_id: int) -> Deck | None:
+        deck = self.idle[0] if self.idle else self._create()
+        if deck is None:
+            return None
+        deck.owner = group_id
+        # Top up a spare after this GO returns, so the next GO is instant too.
+        QTimer.singleShot(0, self._top_up)
+        return deck
+
+    def release(self, deck: Deck) -> None:
+        deck.owner = None
+        deck.cue = None
+        self._trim_timer.start()
+
+    def _top_up(self) -> None:
+        while len(self.idle) < self.SPARE and len(self.decks) < self.MAX_PLAYERS:
+            if self._create() is None:
+                break
+
+    def trim(self) -> None:
+        """Release idle players beyond the baseline + one spare."""
+        keep = max(self.MIN_TOTAL - len(self.in_use), self.SPARE)
+        for deck in self.idle[keep:]:
+            self._destroy(deck)
+
+    def _destroy(self, deck: Deck) -> None:
+        self.deckReleasing.emit(deck)  # compositor frees the render context first
+        self.decks.remove(deck)
+        self.released_total += 1
+        try:
+            deck.player.terminate()
+        except Exception:  # noqa: BLE001
+            log.debug("terminate failed for %s", deck.name)
+
+    def shutdown(self) -> None:
+        self._trim_timer.stop()
+        for deck in list(self.decks):
+            self._destroy(deck)
+
+
+# --------------------------------------------------------------------------- #
+# Engine facade: up to 8 playback groups
+# --------------------------------------------------------------------------- #
+LINK_TIMEOUT_S = 2.0  # linked GO waits at most this long for every group to be ready
+
+
+class PlaybackEngine(QObject):
+    """All playback groups behind the Phase 2 single-engine API.
+
+    ``go()`` fires a cue into its own group (other groups keep playing); transport
+    calls without a group (pause, stop, panic) act on every group. Status readouts
+    follow the *primary* group: the one fired most recently that is still on air.
+    """
+
+    statusChanged = Signal(object)  # PlaybackStatus of the primary group
+    groupStatusChanged = Signal(int, object)  # group id, PlaybackStatus
+    cueStarted = Signal(str)
+    cueFinished = Signal(str)
+    autoContinue = Signal(str)
+    frameDirty = Signal()
+    errorOccurred = Signal(str)
+
+    def __init__(self, parent: QObject | None = None, *, player_factory: Callable[[], Any] | None = None,
+                 warm: bool = True) -> None:
+        super().__init__(parent)
+        self.mpv_module: ModuleType | None = None
+        if player_factory is None:
+            self.mpv_module, status = load_mpv()
+            factory = self._create_player if self.mpv_module is not None else None
+        else:  # tests: fake players, no libmpv
+            status = LibmpvStatus(True, None, "", [])
+            factory = player_factory
+        self.pool = PlayerPool(factory, status, self)
+        if warm and factory is not None:
+            try:
+                self.pool.warm()
+            except Exception as exc:  # noqa: BLE001
+                log.exception("Could not create mpv players")
+                self.pool.shutdown()
+                self.pool = PlayerPool(None, LibmpvStatus(
+                    False, status.library_path, f"libmpv failed to initialise: {exc}", status.searched), self)
+                self.mpv_module = None
+        self.show: Any = None  # cue_model.Show, set by configure()
+        self.groups: dict[int, GroupEngine] = {}
+        self._order: list[int] = []  # group ids, most recently fired last
+        self._link_pending: list[tuple[GroupEngine, Deck]] = []
+        self._link_deferred: list[tuple[Cue, Cue | None]] = []
+        self._link_started = 0.0
+        self._link_timer = QTimer(self)
+        self._link_timer.setInterval(5)
+        self._link_timer.timeout.connect(self._poll_linked)
+
+    # ------------------------------------------------------------------ setup
+    def _create_player(self):
+        mpv = self.mpv_module
+        return mpv.MPV(
+            vo="libmpv",
+            hwdec="auto-safe",
+            keep_open="yes",
+            idle="yes",
+            hr_seek="yes",
+            audio_display="no",
+            input_default_bindings=False,
+            input_vo_keyboard=False,
+            loglevel="warn",
+            log_handler=self._mpv_log,
+        )
+
+    @staticmethod
+    def _mpv_log(level: str, prefix: str, text: str) -> None:
+        msg = f"mpv[{prefix}] {text.rstrip()}"
+        if level in ("fatal", "error"):
+            log.error(msg)
+        elif level == "warn":
+            log.warning(msg)
+        else:
+            log.debug(msg)
+
+    def configure(self, show: Any) -> None:
+        """Use ``show``'s groups / outputs / audio routing (call when a show is loaded)."""
+        self.show = show
+
+    def _env(self, cue: Cue) -> dict[str, Any]:
+        show = self.show
+        if show is None:
+            return {}
+        group = show.group(cue.group)
+        return {
+            "audio_device": show.audio_device_for(cue),
+            "crop": group.crop.mpv_value(cue.media.width, cue.media.height),
+        }
+
+    def group(self, group_id: int) -> GroupEngine:
+        """The engine for ``group_id`` (created on first use; it owns no players)."""
+        engine = self.groups.get(group_id)
+        if engine is None:
+            engine = GroupEngine(group_id, self.pool, self._env, self)
+            engine.statusChanged.connect(lambda st, gid=group_id: self._on_group_status(gid, st))
+            for name in ("cueStarted", "cueFinished", "autoContinue", "frameDirty", "errorOccurred"):
+                getattr(engine, name).connect(getattr(self, name).emit)
+            self.groups[group_id] = engine
+        return engine
+
+    # ------------------------------------------------------------- properties
+    @property
+    def available(self) -> bool:
+        return self.pool.available
+
+    @property
+    def libmpv_status(self) -> LibmpvStatus:
+        return self.pool.libmpv_status
+
+    @property
+    def decks(self) -> list[Deck]:
+        return self.pool.decks
+
+    def active_groups(self) -> list[GroupEngine]:
+        return [g for g in self.groups.values() if g.is_active]
+
+    @property
+    def primary(self) -> GroupEngine | None:
+        for gid in reversed(self._order):
+            g = self.groups.get(gid)
+            if g is not None and g.is_active:
+                return g
+        active = self.active_groups()
+        return active[0] if active else None
+
+    @property
+    def is_active(self) -> bool:
+        return any(g.is_active for g in self.groups.values())
+
+    @property
+    def is_paused(self) -> bool:
+        active = self.active_groups()
+        return bool(active) and all(g.is_paused for g in active)
+
+    @property
+    def is_animating(self) -> bool:
+        return any(g.is_animating for g in self.groups.values())
+
+    @property
+    def current_cue(self) -> Cue | None:
+        g = self.primary
+        return g.current_cue if g is not None else None
+
+    @property
+    def scrubbing(self) -> bool:
+        g = self.primary
+        return g.scrubbing if g is not None else False
+
+    def is_on_air(self, cue_id: str) -> bool:
+        return any(g.has_cue(cue_id) for g in self.groups.values())
+
+    def is_current(self, cue_id: str) -> bool:
+        """``cue_id`` is the current cue of some group (follow actions check this)."""
+        return any(g.current_cue is not None and g.current_cue.id == cue_id for g in self.groups.values())
+
+    def audio_devices(self) -> list[tuple[str, str]]:
+        """(mpv device name, description) of the system's audio outputs."""
+        if getattr(self, "_audio_devices", None):
+            return self._audio_devices
+        devices: list[tuple[str, str]] = []
+        for deck in list(self.pool.decks):
+            try:
+                raw = deck.player.audio_device_list or []
+            except Exception:  # noqa: BLE001
+                continue
+            devices = [(d.get("name", ""), d.get("description") or d.get("name", "")) for d in raw if d.get("name")]
+            break
+        self._audio_devices = devices
+        return devices
+
+    def group_of_cue(self, cue_id: str) -> int | None:
+        for gid, g in self.groups.items():
+            if g.has_cue(cue_id):
+                return gid
+        return None
+
+    # --------------------------------------------------------------- transport
+    def go(self, cue: Cue, next_cue: Cue | None = None, start_fraction: float = 0.0) -> bool:
+        if not cue.is_playable:
+            return False
+        ok = self.group(cue.group).go(cue, next_cue, start_fraction)
+        if ok:
+            self._touch(cue.group)
+        return ok
+
+    def go_linked(self, items: list[tuple[Cue, Cue | None, float]]) -> bool:
+        """Fire several cues (usually in different groups) so they start together.
+
+        Media cues are loaded paused; once every one has its first frame decoded
+        (or after ``LINK_TIMEOUT_S``) they are all started in the same tick.
+        """
+        items = [it for it in items if it[0].is_playable]
+        if len(items) <= 1:
+            return bool(items) and self.go(*items[0])
+        self._release_linked()  # a previous linked GO still waiting: start it now
+        fired = False
+        for cue, nxt, start in items:
+            if not cue.is_media:
+                self._link_deferred.append((cue, nxt))
+                continue
+            g = self.group(cue.group)
+            if g.go(cue, nxt, start, hold_start=True):
+                fired = True
+                self._touch(cue.group)
+                self._link_pending.extend((g, d) for d in g.held_decks() if (g, d) not in self._link_pending)
+        if not self._link_pending:
+            self._release_linked()
+            return fired or bool(items)
+        self._link_started = time.monotonic()
+        self._link_timer.start()
+        return True
+
+    def _poll_linked(self) -> None:
+        pending = [(g, d) for g, d in self._link_pending if d in g.decks and d.hold_start]
+        self._link_pending = pending
+        ready = all(d.ready or d.load_failed for _g, d in pending)
+        if ready or time.monotonic() - self._link_started > LINK_TIMEOUT_S:
+            self._release_linked()
+
+    def _release_linked(self) -> None:
+        self._link_timer.stop()
+        pending, self._link_pending = self._link_pending, []
+        deferred, self._link_deferred = self._link_deferred, []
+        for g, deck in pending:  # same tick: every group starts its In transition together
+            g.release_held(deck)
+        for cue, nxt in deferred:
+            if self.group(cue.group).go(cue, nxt):
+                self._touch(cue.group)
+
+    @property
+    def link_waiting(self) -> bool:
+        return self._link_timer.isActive()
+
+    def _touch(self, group_id: int) -> None:
+        if group_id in self._order:
+            self._order.remove(group_id)
+        self._order.append(group_id)
+        self._emit_primary()
+
+    def toggle_pause(self) -> None:
+        """Pause every group on air together (or resume them all)."""
+        active = self.active_groups()
+        if not active:
+            return
+        pause = not all(g.is_paused for g in active)
+        for g in active:
+            if g.is_paused != pause:
+                g.toggle_pause()
+
+    def stop(self) -> None:
+        """Out transitions on every group; when everything is already going out, cut."""
+        active = self.active_groups()
+        if not active:
+            return
+        if all(g.all_fading for g in active):
+            self.hard_stop()
+            return
+        for g in active:
+            g.stop(soft_only=True)
+
+    def stop_group(self, group_id: int) -> None:
+        g = self.groups.get(group_id)
+        if g is not None:
+            g.stop()
+
+    def panic(self, fade_seconds: float = 1.0) -> None:
+        targets = [g for g in self.groups.values() if g.is_active or g.white > 0]
+        if any(g._master_fade is not None for g in targets) or fade_seconds <= 0:
+            self.hard_stop()
+            return
+        for g in targets:
+            g.panic(fade_seconds)
+
+    def hard_stop(self) -> None:
+        self._link_timer.stop()
+        self._link_pending, self._link_deferred = [], []
+        for g in self.groups.values():
+            g.hard_stop()
+        self._emit_primary()
+
+    def set_scrubbing(self, active: bool) -> None:
+        g = self.primary
+        if g is not None:
+            g.set_scrubbing(active)
+        elif not active:
+            for other in self.groups.values():
+                other.set_scrubbing(False)
+
+    def seek_fraction(self, fraction: float, exact: bool = True) -> bool:
+        g = self.primary
+        return g.seek_fraction(fraction, exact) if g is not None else False
+
+    def shutdown(self) -> None:
+        self._link_timer.stop()
+        for g in self.groups.values():
+            g.shutdown()
+        self.pool.shutdown()
+
+    # ------------------------------------------------------------------ status
+    def status(self) -> PlaybackStatus:
+        g = self.primary
+        return g.status() if g is not None else PlaybackStatus()
+
+    def group_status(self, group_id: int) -> PlaybackStatus:
+        g = self.groups.get(group_id)
+        return g.status() if g is not None else PlaybackStatus()
+
+    def _on_group_status(self, group_id: int, st: PlaybackStatus) -> None:
+        self.groupStatusChanged.emit(group_id, st)
+        primary = self.primary
+        if primary is None or primary.group_id == group_id:
+            self.statusChanged.emit(st)
+
+    def _emit_primary(self) -> None:
+        self.statusChanged.emit(self.status())
+
+    # ----------------------------------------------------------- compositor API
+    def frames(self) -> list[Any]:
+        """``routing.GroupFrame`` per group with something visible."""
+        from cueplayback.core.routing import GroupFrame, LayerSpec  # noqa: PLC0415
+
+        show = self.show
+        frames = []
+        for gid, g in self.groups.items():
+            layers = [LayerSpec(l.deck.name, l.deck.cue, l.alpha, l.clip)
+                      for l in g.draw_layers() if l.deck.cue is not None]
+            white = g.white_level()
+            if not layers and white <= 0.001:
+                continue
+            group_cfg = show.group(gid) if show is not None else None
+            if group_cfg is None:
+                from cueplayback.core.cue_model import PlaybackGroup  # noqa: PLC0415
+                group_cfg = PlaybackGroup(gid)
+            frames.append(GroupFrame(group_cfg, layers, white, g.live_cue))
+        return frames
+
+    def draw_layers(self) -> list[Layer]:
+        """All visible decks of every group (Phase 2 compatibility)."""
+        out: list[Layer] = []
+        for g in self.groups.values():
+            out.extend(g.draw_layers())
+        return out
+
+    def white_level(self) -> float:
+        return max((g.white_level() for g in self.groups.values()), default=0.0)
+
+    def render_decks(self) -> list[Deck]:
+        return [d for d in self.pool.decks if d.active and d.render_context is not None]
+
+    def live_stats(self, cue_id: str | None) -> dict[str, Any] | None:
+        for g in self.groups.values():
+            stats = g.live_stats(cue_id)
+            if stats is not None:
+                stats["group"] = g.group_id
+                return stats
+        return None

@@ -21,7 +21,7 @@ Built with Python 3.11+, PySide6 (Qt 6) and libmpv (via `python-mpv`), with hard
 ## Features (Phase 2)
 
 - **Keyboard transport** (replaces the Phase 1 keys): **Space** = play/pause the cue on air, or play the selected cue when nothing is on air · **Enter** = GO standby · **Esc** = STOP · **PgUp/PgDn** = prev/next · **F12 / Shift+Esc** = PANIC. One app-wide key filter handles these keys, so Space never "clicks" a focused button. Keys are ignored while typing in a text or number field, except PANIC, which always works.
-- **Scrub bar**: click or drag the progress bar to seek. Dragging uses fast keyframe seeks (about 25 per second at most), and releasing does a frame-accurate seek. ELAPSED and REMAINING follow your drag. When nothing is on air, scrubbing the selected cue sets where it will start, and Space plays it from there.
+- **Scrub bar**: click or drag the progress bar to seek. Dragging uses fast keyframe seeks (20 per second at most), and releasing does a frame-accurate seek. ELAPSED and REMAINING follow your drag. When nothing is on air, scrubbing the selected cue sets where it will start, and Space plays it from there.
 - **Speed**: 10–400 % per cue (libmpv `speed`), with pitch correction on by default. Durations and timecodes are shown at the playback speed.
 - **Loop play count**: plays ∞ times or exactly N times, then Stop, Auto-Continue or Goto.
 - **Goto cue**: jump to any playable cue when this cue ends.
@@ -33,6 +33,22 @@ Built with Python 3.11+, PySide6 (Qt 6) and libmpv (via `python-mpv`), with hard
 - **Laptop efficiency**: the engine timer runs at 60 Hz only while something plays or animates, 5 Hz when paused, and stops when idle. The status readouts update at 30 Hz. The confidence preview stops reading back from the GPU when nothing is on air.
 - **Drag & drop from Explorer/Finder**: drop files on a row to insert them there, or on empty space to append. Dropping anywhere else on the console (toolbar, preview, inspector) also appends. CuePlayback always reports a *copy*, never a *move*, so Shift-dragging can't make Explorer delete your media. Note: Windows blocks drag & drop into apps running **as Administrator**. CuePlayback shows a warning in that case; restart it normally or use ＋ Media.
 - `.cueplay` **format v2** saves all of the above. Phase 1 (v1) files still open.
+
+## Features (Phase 3)
+
+- **Up to 8 playback groups (layers).** Each group has its own A/B transitions, so a cue only replaces what is on air *in its own group*: a PIP, a lower third or an audio bed keeps running while the background changes. Groups have custom names and colours. Pick a cue's group in the inspector; the cue list shows it as a coloured **Grp** pill.
+- **Three group modes** (Outputs → *Configure Outputs…*, Ctrl+Shift+O):
+  - **Composite**: every group is layered on one output, with Z-order, per-group opacity, blend mode (Normal, Additive, Multiply), position/scale (fractions of the output) and source crop.
+  - **Canvas / Mosaic**: groups sit at X/Y/W/H pixels on one large canvas (e.g. 3840×1080), which is sliced across outputs. *Auto-split* divides it evenly; slices can also be set by hand for LED pixel maps. A group that straddles a seam is split exactly across both outputs. Video keeps its aspect ratio inside its area.
+  - **Multi-Out**: each group plays full-frame on its own output (e.g. G1 → Main LED Wall, G2 → Stage Confidence, G3 → Side IMAG).
+- **Per-cue output override**: a cue either inherits its group's output or targets a specific output directly.
+- **Multiple outputs** (up to 8), each with a friendly name (e.g. *Center LED*, *DSM Left*), its own display or a floating windowed preview, and its own test card. The confidence monitor can preview any output; its display selector assigns the previewed output.
+- **Instance name**: shown in every window title and saved in the show, with a stable id (e.g. `foh-rig`) reserved for remote control. There is no network API yet; the id is only stored for now.
+- **Group strip** above the cue list (when a show has 2+ groups): one tile per group with the cue on air, its remaining time and a **■** stop button (Out transition; press again to cut), plus a filter to show one group's cues. PLAY/PAUSE, STOP and PANIC still act on every group.
+- **Linked GO**: tick *Fire with next cue* (shown as ⛓ in Follow) and GO fires the chain together. Every linked file is loaded paused and all of them start in the same engine tick once each has decoded its first frame (up to 2 s wait).
+- **Multi-track audio**: ffprobe lists every embedded audio stream (e.g. *1. Stereo Mix · stereo · eng*, *2. Click · mono*). The inspector's *Audio Tracks* table enables tracks per cue and sets per-track gain (0–200 %) and mute. One audible track uses libmpv's `aid`; several are mixed by an audio-only `lavfi-complex` graph (video is untouched). Changes apply live. *Audio Device* sends a cue (or, in the group settings, a whole group) to a specific system audio output.
+- **Laptop efficiency (lazy allocation)**: CuePlayback still starts with the same 2 libmpv players as Phase 2. Players are created only when another group goes on air, with one warm spare for an instant next GO. A group hands its players back the moment it stops, and spare players are released 3 s later. A 1-layer show never uses more than Phase 2 did. Each deck is rendered once per new frame into a shared GPU texture, and every output just samples it.
+- `.cueplay` files stay **format v2**. The Phase 3 data (groups, modes, outputs, canvas, overrides, audio tracks) is additive (`"format_revision": 3`), so Phase 2 files open as a 1-group show and Phase 2 builds can still open Phase 3 files.
 
 ## Setup
 
@@ -98,10 +114,14 @@ Flags:
 src/cueplayback/
   main.py                 entry point, single-instance guard, GL format
   core/cue_model.py       Cue, Trim, Transition, FollowAction, CueState machine, CueList playhead, Show
-  core/playback_engine.py A/B libmpv decks, fades, follow actions, PANIC (no GL code)
+  core/playback_engine.py per-group A/B decks, lazy player pool, linked GO, audio routing (no GL code)
+  core/routing.py         Composite / Canvas / Multi-Out placement and draw lists (pure Python)
   core/show_serializer.py .cueplay JSON save/load (atomic writes, relative paths)
   ui/main_window.py       operator console, inspector, transport, preview, output routing
-  ui/output_window.py     PGM window + QOpenGLWidget compositor (mpv render API)
+  ui/render_hub.py        shared GL context: renders each libmpv deck once into a texture
+  ui/output_window.py     output windows + compositor (opacity / blend / canvas slicing shader)
+  ui/output_manager.py    Configure Outputs dialog (instance, mode, outputs, groups, canvas)
+  ui/group_strip.py       per-group status / stop tiles and cue filter
   ui/cue_table.py         cue list model/view with drag & drop, separators, thumbnails
   ui/scrub_bar.py         interactive progress / scrub bar
   ui/thumbnails.py        background thumbnail generation + cache
@@ -115,4 +135,6 @@ src/cueplayback/
 ## Known notes
 
 - Running under `python -X dev` on Python 3.14 crashes at interpreter exit. This comes from PySide6 + 3.14's debug allocator: an empty PySide6 app does the same. Normal runs exit cleanly.
-- The windowed PGM test window can't be closed, only minimised, because the output must keep rendering. Use Output → Bring Output Window to Front to get it back.
+- Windowed output windows can't be closed, only minimised, because outputs must keep rendering. Use Outputs → Bring Output Windows to Front to get them back.
+- The scrub bar and the ELAPSED / REMAINING readouts follow the most recently fired group that is still on air.
+- A saved display assignment is applied only if that display is connected and more than one display is present; otherwise the output opens windowed.

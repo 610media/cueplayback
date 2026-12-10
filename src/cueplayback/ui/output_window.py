@@ -1,23 +1,45 @@
-"""Program (PGM) output: borderless fullscreen window + libmpv OpenGL compositor.
+"""Program outputs: one borderless window per configured output + its compositor.
 
-Each engine deck gets its own ``MpvRenderContext`` that renders into an
-off-screen framebuffer; ``paintGL`` then blends the deck textures onto the
-widget with per-deck alpha (crossfades / fades to black).
+The libmpv decks are rendered once by the shared ``RenderHub``; each output's
+``VideoCompositor`` only draws textured rectangles from ``routing.build_draw_list``
+with a tiny shader that implements per-group opacity and the Normal / Additive /
+Multiply blend modes, canvas slicing (sub-rectangles of a group texture) and wipes
+(clipped rectangles). An output with nothing on air clears to black and costs
+almost nothing.
 """
 
 from __future__ import annotations
 
+import array
 import logging
 import time
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QColor, QGuiApplication, QImage, QMatrix4x4, QOpenGLContext, QScreen
-from PySide6.QtOpenGL import QOpenGLFramebufferObject, QOpenGLTexture, QOpenGLTextureBlitter
+from PySide6.QtGui import (
+    QCloseEvent,
+    QGuiApplication,
+    QImage,
+    QOpenGLContext,
+    QScreen,
+    QSurfaceFormat,
+    QVector3D,
+    QVector4D,
+)
+from PySide6.QtOpenGL import (
+    QOpenGLBuffer,
+    QOpenGLFramebufferObject,
+    QOpenGLShader,
+    QOpenGLShaderProgram,
+    QOpenGLTexture,
+    QOpenGLVertexArrayObject,
+)
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from cueplayback.core.cue_model import TestCardSettings
-from cueplayback.core.playback_engine import Deck, PlaybackEngine
+from cueplayback.core.cue_model import MAIN_OUTPUT_ID, BlendMode, TestCardSettings
+from cueplayback.core.playback_engine import PlaybackEngine
+from cueplayback.core.routing import Box, DrawItem, build_draw_list
+from cueplayback.ui.render_hub import RenderHub
 from cueplayback.ui.test_card import render_test_card
 
 log = logging.getLogger(__name__)
@@ -25,213 +47,231 @@ log = logging.getLogger(__name__)
 # OpenGL enums (PySide6 does not export GL constants).
 GL_ZERO = 0
 GL_ONE = 1
+GL_SRC_COLOR = 0x0300
 GL_SRC_ALPHA = 0x0302
 GL_ONE_MINUS_SRC_ALPHA = 0x0303
 GL_BLEND = 0x0BE2
 GL_COLOR_BUFFER_BIT = 0x4000
 GL_FRAMEBUFFER = 0x8D40
-GL_SCISSOR_TEST = 0x0C11
 GL_READ_FRAMEBUFFER = 0x8CA8
 GL_DRAW_FRAMEBUFFER = 0x8CA9
 GL_LINEAR = 0x2601
+GL_TEXTURE_2D = 0x0DE1
+GL_TEXTURE0 = 0x84C0
+GL_TRIANGLE_STRIP = 0x0005
+GL_FLOAT = 0x1406
 SYNC_BAR_PERIOD_S = 2.0
+
+MODE_NORMAL, MODE_ADD, MODE_MULTIPLY, MODE_SOLID = 0.0, 1.0, 2.0, 3.0
+_BLEND_MODE = {BlendMode.NORMAL: MODE_NORMAL, BlendMode.ADDITIVE: MODE_ADD, BlendMode.MULTIPLY: MODE_MULTIPLY}
+
+_VERT_BODY = """
+uniform vec4 u_dst;  // x0, y0, x1, y1 in NDC (y0 = bottom)
+uniform vec4 u_uv;   // u0, v0, u1, v1     (v0 = bottom)
+void main() {
+    UV = mix(u_uv.xy, u_uv.zw, a_pos);
+    gl_Position = vec4(mix(u_dst.xy, u_dst.zw, a_pos), 0.0, 1.0);
+}
+"""
+_FRAG_BODY = """
+uniform sampler2D u_tex;
+uniform float u_alpha;
+uniform float u_mode;  // 0 normal, 1 additive, 2 multiply, 3 solid colour
+uniform vec3 u_color;
+void main() {
+    vec4 c = (u_mode > 2.5) ? vec4(u_color, 1.0) : TEX(u_tex, UV);
+    if (u_mode < 0.5 || u_mode > 2.5)  OUT = vec4(c.rgb, u_alpha);
+    else if (u_mode < 1.5)              OUT = vec4(c.rgb * u_alpha, 1.0);
+    else                                OUT = vec4(mix(vec3(1.0), c.rgb, u_alpha), 1.0);
+}
+"""
+
+
+def _shader_sources(ctx: QOpenGLContext) -> tuple[str, str]:
+    fmt = ctx.format()
+    core = fmt.profile() == QSurfaceFormat.OpenGLContextProfile.CoreProfile
+    if ctx.isOpenGLES():
+        head_v = "#version 100\nattribute vec2 a_pos;\nvarying vec2 UV;\n"
+        head_f = ("#version 100\nprecision mediump float;\nvarying vec2 UV;\n"
+                  "#define TEX texture2D\n#define OUT gl_FragColor\n")
+    elif core:
+        head_v = "#version 150\nin vec2 a_pos;\nout vec2 UV;\n"
+        head_f = "#version 150\nin vec2 UV;\nout vec4 fragColor;\n#define TEX texture\n#define OUT fragColor\n"
+    else:
+        head_v = "#version 120\nattribute vec2 a_pos;\nvarying vec2 UV;\n"
+        head_f = "#version 120\nvarying vec2 UV;\n#define TEX texture2D\n#define OUT gl_FragColor\n"
+    return head_v + _VERT_BODY, head_f + _FRAG_BODY
 
 
 class VideoCompositor(QOpenGLWidget):
-    """Renders the engine's decks with libmpv and composites them."""
+    """Composites the playback groups routed to one output."""
 
-    _mpvFrameReady = Signal()  # emitted from mpv's render thread -> queued to GUI
+    sizeChanged = Signal(str, int, int)  # output id, pixel width, height
 
-    def __init__(self, engine: PlaybackEngine, parent: QWidget | None = None) -> None:
+    def __init__(self, engine: PlaybackEngine, hub: RenderHub, output_id: str,
+                 parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.engine = engine
-        self._blitter: QOpenGLTextureBlitter | None = None
-        self._fbos: dict[str, QOpenGLFramebufferObject] = {}
-        self._preview_fbo: QOpenGLFramebufferObject | None = None
-        self._proc_fn = None  # keep the ctypes callback alive
-        self._contexts_created = False
-        self._render_error_logged = False
-        self._white_tex: QOpenGLTexture | None = None
+        self.hub = hub
+        self.output_id = output_id
+        self.output_name = ""
+        self.test_card: TestCardSettings | None = None  # None = off
+        self.items_drawn = 0  # for diagnostics
+        self._program: QOpenGLShaderProgram | None = None
+        self._vbo: QOpenGLBuffer | None = None
+        self._vao: QOpenGLVertexArrayObject | None = None
         self._card_tex: QOpenGLTexture | None = None
         self._card_key: tuple | None = None
-        self.test_card: TestCardSettings | None = None  # None = off
-        self.output_name = ""
+        self._preview_fbo: QOpenGLFramebufferObject | None = None
+        self._gl_error_logged = False
         self._card_timer = QTimer(self)  # repaint at display rate only while the sync bar moves
         self._card_timer.setInterval(16)
         self._card_timer.timeout.connect(self.update)
         self.setUpdateBehavior(QOpenGLWidget.UpdateBehavior.NoPartialUpdate)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
-        self._mpvFrameReady.connect(self.update, Qt.ConnectionType.QueuedConnection)
+        hub.framesReady.connect(self.update)
         engine.frameDirty.connect(self.update)
-        self.frameSwapped.connect(self._report_swap)
 
     # ------------------------------------------------------------- GL lifecycle
     def initializeGL(self) -> None:
-        self.context().aboutToBeDestroyed.connect(
-            self._release_gl, Qt.ConnectionType.DirectConnection
-        )
-        self._blitter = QOpenGLTextureBlitter()
-        if not self._blitter.create():
-            log.error("QOpenGLTextureBlitter could not be created")
-            self._blitter = None
-        if self.engine.available:
-            self._create_render_contexts()
-
-    @staticmethod
-    def _get_proc_address(_ctx, name: bytes) -> int:
-        glctx = QOpenGLContext.currentContext()
-        if glctx is None:
-            return 0
-        try:
-            return int(glctx.getProcAddress(name) or 0)
-        except Exception:  # noqa: BLE001
-            return 0
-
-    def _create_render_contexts(self) -> None:
-        mpv = self.engine.mpv_module
-        if self._proc_fn is None:
-            self._proc_fn = mpv.MpvGlGetProcAddressFn(self._get_proc_address)
-        for deck in self.engine.decks:
-            try:
-                rc = mpv.MpvRenderContext(
-                    deck.player, "opengl",
-                    opengl_init_params={"get_proc_address": self._proc_fn},
-                )
-            except Exception as exc:  # noqa: BLE001
-                log.exception("mpv render context creation failed")
-                self.engine.errorOccurred.emit(f"Video output could not start (OpenGL): {exc}")
-                continue
-            rc.update_cb = self._mpvFrameReady.emit
-            deck.render_context = rc
-        if self._contexts_created:
-            self.engine.on_render_contexts_recreated()
-        self._contexts_created = True
+        ctx = self.context()
+        ctx.aboutToBeDestroyed.connect(self._release_gl, Qt.ConnectionType.DirectConnection)
+        vert, frag = _shader_sources(ctx)
+        prog = QOpenGLShaderProgram(self)
+        ok = prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, vert)
+        ok = prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Fragment, frag) and ok
+        prog.bindAttributeLocation("a_pos", 0)
+        if not (ok and prog.link()):
+            log.error("Compositor shader failed: %s", prog.log())
+            self.engine.errorOccurred.emit("Video output shader failed to compile (see log).")
+            return
+        self._program = prog
+        self._vao = QOpenGLVertexArrayObject(self)
+        self._vao.create()
+        self._vao.bind()
+        self._vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+        self._vbo.create()
+        self._vbo.bind()
+        quad = array.array("f", [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]).tobytes()
+        self._vbo.allocate(quad, len(quad))
+        prog.bind()
+        prog.enableAttributeArray(0)
+        prog.setAttributeBuffer(0, GL_FLOAT, 0, 2, 0)
+        prog.setUniformValue1i("u_tex", 0)
+        prog.release()
+        self._vbo.release()
+        self._vao.release()
 
     def _release_gl(self) -> None:
-        """Free mpv render contexts and GL objects (GL context must be current)."""
         self.makeCurrent()
-        for deck in self.engine.decks:
-            rc = deck.render_context
-            if rc is not None:
-                deck.render_context = None
-                try:
-                    rc.update_cb = None
-                    rc.free()
-                except Exception:  # noqa: BLE001
-                    log.exception("Freeing mpv render context failed")
-        self._fbos.clear()
+        if self._card_tex is not None:
+            self._card_tex.destroy()
+        self._card_tex = self._card_key = None
         self._preview_fbo = None
-        for tex in (self._white_tex, self._card_tex):
-            if tex is not None:
-                tex.destroy()
-        self._white_tex = self._card_tex = None
-        self._card_key = None
-        if self._blitter is not None:
-            self._blitter.destroy()
-            self._blitter = None
+        if self._vbo is not None:
+            self._vbo.destroy()
+        if self._vao is not None:
+            self._vao.destroy()
+        self._vbo = self._vao = None
+        self._program = None
         self.doneCurrent()
 
     def release(self) -> None:
-        """Call before the engine terminates mpv."""
         if self.context() is not None and self.isValid():
             self._release_gl()
 
-    # ------------------------------------------------------------------ paint
-    def _fbo_for(self, deck: Deck, w: int, h: int) -> QOpenGLFramebufferObject:
-        fbo = self._fbos.get(deck.name)
-        if fbo is None or fbo.width() != w or fbo.height() != h:
-            fbo = QOpenGLFramebufferObject(QSize(w, h))
-            self._fbos[deck.name] = fbo
-        return fbo
+    def resizeGL(self, w: int, h: int) -> None:  # noqa: N802
+        dpr = self.devicePixelRatioF()
+        self.sizeChanged.emit(self.output_id, max(1, int(self.width() * dpr)), max(1, int(self.height() * dpr)))
 
+    def pixel_size(self) -> tuple[int, int]:
+        dpr = self.devicePixelRatioF()
+        return max(1, int(self.width() * dpr)), max(1, int(self.height() * dpr))
+
+    # ------------------------------------------------------------------ paint
     def paintGL(self) -> None:
         ctx = QOpenGLContext.currentContext()
         if ctx is None:
             return
         f = ctx.functions()
-        dpr = self.devicePixelRatioF()
-        w = max(1, int(self.width() * dpr))
-        h = max(1, int(self.height() * dpr))
-
-        for deck in self.engine.render_decks():
-            fbo = self._fbo_for(deck, w, h)
-            try:
-                deck.render_context.render(
-                    flip_y=True, opengl_fbo={"w": w, "h": h, "fbo": fbo.handle()}
-                )
-            except Exception:  # noqa: BLE001
-                if not self._render_error_logged:
-                    self._render_error_logged = True
-                    log.exception("mpv render failed")
-
+        w, h = self.pixel_size()
         f.glBindFramebuffer(GL_FRAMEBUFFER, self.defaultFramebufferObject())
         f.glViewport(0, 0, w, h)
         f.glClearColor(0.0, 0.0, 0.0, 1.0)
         f.glClear(GL_COLOR_BUFFER_BIT)
-
-        if self._blitter is None:
+        if self._program is None:
             return
-        layers = self.engine.draw_layers()
-        white = self.engine.white_level()
+        show = self.engine.show
+        items = build_draw_list(show, self.engine.frames(), self.output_id, w, h) if show is not None else []
         card = self.test_card
-        if not layers and white <= 0.001 and card is None:
+        self.items_drawn = len(items)
+        if not items and card is None:
             return
         f.glEnable(GL_BLEND)
-        # Blend colour; keep destination alpha opaque so the widget never turns translucent.
-        f.glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE)
-        self._blitter.bind()
-        identity = QMatrix4x4()
-        bottom_left = QOpenGLTextureBlitter.Origin.OriginBottomLeft
-        for layer in layers:
-            fbo = self._fbos.get(layer.deck.name)
-            if fbo is None:
-                continue
-            if layer.clip is not None:  # wipe: draw only the visible slice
-                anchor, frac = layer.clip
-                vis = max(0, min(w, round(w * frac)))
-                if vis <= 0:
-                    continue
-                x = 0 if anchor == "left" else w - vis
-                f.glEnable(GL_SCISSOR_TEST)
-                f.glScissor(x, 0, vis, h)
-            self._blitter.setOpacity(layer.alpha)
-            self._blitter.blit(fbo.texture(), identity, bottom_left)
-            if layer.clip is not None:
-                f.glDisable(GL_SCISSOR_TEST)
-        if white > 0.001:
-            self._blitter.setOpacity(white)
-            self._blitter.blit(self._white_texture().textureId(), identity, bottom_left)
-        if card is not None:
-            self._draw_test_card(f, card, w, h, identity)
-        self._blitter.release()
-        f.glDisable(GL_BLEND)
+        self._program.bind()
+        self._vao.bind()
+        f.glActiveTexture(GL_TEXTURE0)
+        try:
+            for item in items:
+                self._draw_item(f, item, w, h)
+            if card is not None:
+                self._draw_test_card(f, card, w, h)
+        finally:
+            self._vao.release()
+            self._program.release()
+            f.glBindTexture(GL_TEXTURE_2D, 0)
+            f.glDisable(GL_BLEND)
 
-    def _white_texture(self) -> QOpenGLTexture:
-        if self._white_tex is None:
-            img = QImage(4, 4, QImage.Format.Format_RGBA8888)
-            img.fill(QColor(255, 255, 255))
-            self._white_tex = QOpenGLTexture(img, QOpenGLTexture.MipMapGeneration.DontGenerateMipMaps)
-        return self._white_tex
+    def _quad(self, f, dst: Box, uv: tuple[float, float, float, float], w: int, h: int, alpha: float,
+              mode: float, color: tuple[float, float, float] = (1.0, 1.0, 1.0)) -> None:
+        prog = self._program
+        x0, x1 = dst.x / w * 2 - 1, dst.right / w * 2 - 1
+        y_bottom, y_top = 1 - dst.bottom / h * 2, 1 - dst.y / h * 2
+        prog.setUniformValue("u_dst", QVector4D(x0, y_bottom, x1, y_top))
+        prog.setUniformValue("u_uv", QVector4D(*uv))
+        prog.setUniformValue1f("u_alpha", float(alpha))
+        prog.setUniformValue1f("u_mode", float(mode))
+        prog.setUniformValue("u_color", QVector3D(*color))
+        # Colour blending per mode; destination alpha always stays opaque.
+        if mode == MODE_ADD:
+            f.glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE)
+        elif mode == MODE_MULTIPLY:
+            f.glBlendFuncSeparate(GL_ZERO, GL_SRC_COLOR, GL_ZERO, GL_ONE)
+        else:
+            f.glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE)
+        f.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
 
-    def _draw_test_card(self, f, card: TestCardSettings, w: int, h: int, identity: QMatrix4x4) -> None:
+    def _draw_item(self, f, item: DrawItem, w: int, h: int) -> None:
+        if item.color is not None:
+            self._quad(f, item.dst, (0, 0, 1, 1), w, h, item.alpha, MODE_SOLID, item.color)
+            return
+        tex = self.hub.texture_for(item.deck)
+        if not tex:
+            return
+        s = item.src  # group-frame fractions, top-left origin -> GL texture coords (bottom-left)
+        f.glBindTexture(GL_TEXTURE_2D, tex)
+        self._quad(f, item.dst, (s.x, 1 - s.bottom, s.right, 1 - s.y), w, h, item.alpha,
+                   _BLEND_MODE.get(item.blend, MODE_NORMAL))
+
+    def _draw_test_card(self, f, card: TestCardSettings, w: int, h: int) -> None:
         key = (w, h, card.label, card.show_grid, card.show_resolution, self.output_name)
         if self._card_tex is None or self._card_key != key:
             if self._card_tex is not None:
                 self._card_tex.destroy()
-            img = render_test_card(QSize(w, h), card, self.output_name)
+            label = card.label if card.label and card.label != "CuePlayback" else (self.output_name or card.label)
+            settings = TestCardSettings(label, card.show_grid, card.show_resolution, card.sync_bar)
+            img = render_test_card(QSize(w, h), settings, self.output_name)
             self._card_tex = QOpenGLTexture(img, QOpenGLTexture.MipMapGeneration.DontGenerateMipMaps)
             self._card_tex.setMinMagFilters(QOpenGLTexture.Filter.Linear, QOpenGLTexture.Filter.Linear)
             self._card_key = key
-        self._blitter.setOpacity(1.0)
-        self._blitter.blit(self._card_tex.textureId(), identity, QOpenGLTextureBlitter.Origin.OriginTopLeft)
+        f.glBindTexture(GL_TEXTURE_2D, self._card_tex.textureId())
+        # QImage textures are uploaded top row first: v=0 is the top of the card.
+        self._quad(f, Box(0, 0, w, h), (0, 1, 1, 0), w, h, 1.0, MODE_NORMAL)
         if card.sync_bar:  # vertical bar sweeping left->right; judder or tearing = sync problem
             bar_w = max(4, w // 60)
             phase = (time.monotonic() % SYNC_BAR_PERIOD_S) / SYNC_BAR_PERIOD_S
-            x = int(phase * (w + bar_w)) - bar_w
-            f.glEnable(GL_SCISSOR_TEST)
-            f.glScissor(max(0, x), 0, max(0, min(bar_w, w - x, bar_w + x)), h)
-            self._blitter.blit(self._white_texture().textureId(), identity, QOpenGLTextureBlitter.Origin.OriginBottomLeft)
-            f.glDisable(GL_SCISSOR_TEST)
+            x = phase * (w + bar_w) - bar_w
+            self._quad(f, Box(x, 0, bar_w, h), (0, 0, 1, 1), w, h, 1.0, MODE_SOLID)
 
     def set_test_card(self, settings: TestCardSettings | None) -> None:
         self.test_card = settings
@@ -241,26 +281,15 @@ class VideoCompositor(QOpenGLWidget):
             self._card_timer.stop()
         self.update()
 
-    def _report_swap(self) -> None:
-        for deck in self.engine.decks:
-            if deck.render_context is not None and deck.active:
-                try:
-                    deck.render_context.report_swap()
-                except Exception:  # noqa: BLE001
-                    pass
-
     def grab_preview(self, max_size: QSize | None = None) -> QImage:
         """Small copy of the last composited frame for the operator's confidence monitor.
 
-        The frame is downscaled on the GPU (one framebuffer blit) before reading back,
-        so only a few hundred KB cross the bus instead of a full-resolution re-render
-        plus readback (``grabFramebuffer``), which stalled the UI thread for 40-70 ms
-        with 1080p output.
+        Downscaled on the GPU (one framebuffer blit) before the readback, so only a
+        few hundred KB cross the bus.
         """
         if not self.isValid():
             return QImage()
-        dpr = self.devicePixelRatioF()
-        w, h = max(1, int(self.width() * dpr)), max(1, int(self.height() * dpr))
+        w, h = self.pixel_size()
         target = QSize(w, h)
         if max_size is not None and max_size.isValid() and (max_size.width() < w or max_size.height() < h):
             target = target.scaled(max_size, Qt.AspectRatioMode.KeepAspectRatio)
@@ -285,28 +314,44 @@ class VideoCompositor(QOpenGLWidget):
 
 
 class OutputWindow(QWidget):
-    """Top-level PGM window: windowed test mode or borderless fullscreen on a display."""
+    """One program output: windowed test mode or borderless fullscreen on a display."""
 
     modeChanged = Signal(str)  # screen name, or "" for windowed
 
     WINDOWED_SIZE = QSize(960, 540)
 
-    def __init__(self, engine: PlaybackEngine) -> None:
+    def __init__(self, engine: PlaybackEngine, hub: RenderHub, output_id: str = "main", name: str = "Main Output",
+                 instance_name: str = "CuePlayback") -> None:
         super().__init__(None, Qt.WindowType.Window)
-        self.setWindowTitle("CuePlayback — Program Output (Windowed Test Mode)")
+        self.output_id = output_id
+        self.name = name
+        self.instance_name = instance_name
         self.setStyleSheet("background: #000;")
-        self.setMinimumSize(320, 180)
-        self.compositor = VideoCompositor(engine, self)
+        self.setMinimumSize(160, 90)
+        self.compositor = VideoCompositor(engine, hub, output_id, self)
+        self.compositor.sizeChanged.connect(hub.set_output_size)
+        if output_id == MAIN_OUTPUT_ID:  # one vsync reference for mpv's frame timing
+            self.compositor.frameSwapped.connect(hub.report_swap)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.compositor)
         self.screen_name: str | None = None
         self._allow_close = False
         self.resize(self.WINDOWED_SIZE)
+        self._update_title()
 
     @property
     def is_windowed(self) -> bool:
         return self.screen_name is None
+
+    def set_names(self, name: str, instance_name: str) -> None:
+        self.name, self.instance_name = name, instance_name
+        self._update_title()
+
+    def _update_title(self) -> None:
+        where = self.screen_name or "Windowed Test Mode"
+        self.setWindowTitle(f"{self.instance_name} — {self.name} ({where})")
+        self.compositor.output_name = self.name if self.screen_name is None else f"{self.name} · {self.screen_name}"
 
     def _set_flags(self, flags: Qt.WindowType) -> None:
         if self.windowFlags() != flags:
@@ -315,30 +360,28 @@ class OutputWindow(QWidget):
             if visible:
                 self.show()
 
-    def show_windowed(self) -> None:
+    def show_windowed(self, index: int = 0) -> None:
         self.screen_name = None
-        self.compositor.output_name = "Windowed test mode"
         if self.isFullScreen():
             self.showNormal()
         self._set_flags(Qt.WindowType.Window)
-        self.setWindowTitle("CuePlayback — Program Output (Windowed Test Mode)")
+        self._update_title()
         self.unsetCursor()
         primary = QGuiApplication.primaryScreen()
-        self.resize(self.WINDOWED_SIZE)
+        self.resize(self.WINDOWED_SIZE if index == 0 else QSize(640, 360))
         if primary is not None:
             geo = primary.availableGeometry()
-            self.move(geo.right() - self.width() - 40, geo.top() + 60)
+            self.move(geo.right() - self.width() - 40 - 30 * index, geo.top() + 60 + 40 * index)
         self.show()
         self.raise_()
         self.modeChanged.emit("")
 
     def show_on_screen(self, screen: QScreen) -> None:
         self.screen_name = screen.name()
-        self.compositor.output_name = screen.name()
         if self.isFullScreen():
             self.showNormal()
         self._set_flags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
-        self.setWindowTitle(f"CuePlayback — Program Output ({screen.name()})")
+        self._update_title()
         self.setScreen(screen)
         self.setGeometry(screen.geometry())
         self.showFullScreen()
@@ -356,6 +399,7 @@ class OutputWindow(QWidget):
         if self._allow_close:
             event.accept()
             return
-        # The PGM output must keep rendering: closing just minimises the test window.
+        # A program output must keep rendering: closing just minimises the test window.
         event.ignore()
         self.showMinimized()
+
