@@ -6,6 +6,8 @@ Runs headless (offscreen Qt platform); no libmpv needed.
 from __future__ import annotations
 
 import os
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -40,9 +42,15 @@ def view(app):
     v.close()
 
 
-def file_mime(*names: str) -> QMimeData:
+def file_mime(*names: str, base: Path | None = None) -> QMimeData:
+    """Mime data as Explorer/Finder would send it: file:// URLs for absolute local paths.
+
+    Built from a real directory so the URLs round-trip natively on every OS (a
+    hardcoded ``C:/`` path becomes ``/C:/...`` on macOS and Linux).
+    """
+    base = base or Path(tempfile.gettempdir())
     md = QMimeData()
-    md.setUrls([QUrl.fromLocalFile(f"C:/shows/{n}") for n in names])
+    md.setUrls([QUrl.fromLocalFile(str(base / n)) for n in names])
     return md
 
 
@@ -63,13 +71,18 @@ def row_point(view, row: int, lower: bool = False) -> QPoint:
 
 
 @pytest.mark.parametrize("names", [("a.mp4",), ("a.mov", "b.m4a", "c.mp3", "d.wav", "e.png")])
-def test_external_drop_on_row_inserts_at_that_row(app, view, names):
+def test_external_drop_on_row_inserts_at_that_row(app, view, names, tmp_path):
     got = []
     view.filesDropped.connect(lambda paths, row: got.append((paths, row)))
-    enter, move, drop = drag_and_drop(app, view, file_mime(*names), row_point(view, 1))
+    enter, move, drop = drag_and_drop(app, view, file_mime(*names, base=tmp_path), row_point(view, 1))
     assert enter.isAccepted() and move.isAccepted() and drop.isAccepted()
     assert move.dropAction() == Qt.DropAction.CopyAction  # the "copy/add" cursor, not no-entry
-    assert got == [([f"C:/shows/{n}" for n in names], 1)]
+    assert len(got) == 1
+    paths, row = got[0]
+    assert row == 1
+    # Compare as Paths: Qt hands back forward slashes, Windows paths use backslashes.
+    assert [Path(p) for p in paths] == [tmp_path / n for n in names]
+    assert all(Path(p).is_absolute() for p in paths)
 
 
 def test_external_drop_on_lower_half_inserts_after(app, view):
