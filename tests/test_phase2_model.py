@@ -326,6 +326,8 @@ def test_fade_with_delay(clock):
 def test_fade_zero_duration_jumps_to_end(clock):
     fade = Fade(0.3, 0.0, 0.0)
     t0 = fade.t0
+    assert fade.value(t0 - 0.001) == 0.3  # not started yet
+    assert fade.value(t0) == 0.0  # a cut is already at its end on its first instant
     assert fade.value(t0 + 0.001) == 0.0
     assert fade.value(t0 + 10.0) == 0.0
     assert fade.finished(t0)
@@ -335,8 +337,20 @@ def test_fade_zero_duration_with_delay_holds_then_cuts(clock):
     fade = Fade(0.3, 0.0, 0.0, delay=0.5)
     t0 = fade.t0
     assert fade.value(t0 + 0.49) == 0.3
+    assert fade.value(t0 + 0.5) == 0.0  # same instant finished() turns True
     assert fade.value(t0 + 0.51) == 0.0
     assert not fade.finished(t0 + 0.49) and fade.finished(t0 + 0.5)
+
+
+@pytest.mark.parametrize("duration", [0.0, 0.5])
+@pytest.mark.parametrize("delay", [0.0, 0.25])
+def test_finished_fade_always_reports_its_end_value(clock, duration, delay):
+    # The engine applies value(now) and then drops the fade once finished(now):
+    # whatever value() says at that instant is where the level stays.
+    fade = Fade(0.2, 0.9, duration, delay=delay)
+    end_instant = fade.t0 + delay + duration
+    assert fade.finished(end_instant)
+    assert fade.value(end_instant) == 0.9
 
 
 def test_fade_down_and_negative_inputs_clamp(clock):

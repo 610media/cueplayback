@@ -75,13 +75,16 @@ class Fade:
         self.on_done = on_done
 
     def value(self, now: float) -> float:
+        # The engine applies value(now) and then drops the fade once finished(now),
+        # so a finished fade must report exactly ``end``: same test as finished(),
+        # no interpolation rounding. This also makes a cut (duration 0) land on its
+        # very first instant instead of being stranded at ``start``.
+        if self.finished(now):
+            return self.end
         t = now - self.t0 - self.delay
         if t <= 0:
             return self.start
-        if self.duration <= 0:
-            return self.end
-        p = min(1.0, t / self.duration)
-        return self.start + (self.end - self.start) * p
+        return self.start + (self.end - self.start) * (t / self.duration)
 
     def finished(self, now: float) -> bool:
         return now - self.t0 >= self.delay + self.duration
