@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cueplayback"
-version = "0.1.0"
+version = "1.0.0"
 description = "CuePlayback — cross-platform live-event media & video cue playback (cueplayback.net)"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -25,6 +25,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+build = ["pyinstaller>=6.10"]
 
 [project.urls]
 Homepage = "https://cueplayback.net"

@@ -1,0 +1,146 @@
+name: Build & Release
+
+# Push a version tag (git tag v1.0.0 && git push origin v1.0.0) to build both
+# installers and publish a GitHub Release. "Run workflow" builds without releasing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.13"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      QT_OPENGL: software  # the runner has no GPU: Qt's bundled software OpenGL for the smoke test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Download libmpv and ffmpeg
+        id: deps
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Pin for reproducible releases, e.g. MPV_WINBUILD_TAG: "20251207", FFMPEG_BRANCH: "7.1"
+          MPV_WINBUILD_TAG: ""
+          FFMPEG_BRANCH: ""
+        run: python scripts/fetch_windows_deps.py
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q -p no:warnings
+
+      - name: Build CuePlayback.exe
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { @('--tag', $env:GITHUB_REF_NAME) } else { @() }
+          python scripts/build_release.py --ffmpeg-dir "${{ steps.deps.outputs.ffmpeg_dir }}" @tag
+          Copy-Item build/deps.txt dist/CuePlayback-Windows-x64-deps.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CuePlayback-Windows-x64
+          path: |
+            dist/CuePlayback-Windows-x64.zip
+            dist/CuePlayback.exe
+            dist/CuePlayback-Windows-x64-deps.txt
+          if-no-files-found: error
+          compression-level: 0  # already compressed
+
+  build-macos:
+    runs-on: macos-latest  # Apple Silicon (arm64)
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install mpv (libmpv + ffmpeg) with Homebrew
+        run: |
+          brew install mpv
+          echo "libmpv: $(readlink -f "$(brew --prefix mpv)/lib/libmpv.dylib")"
+          { echo "libmpv  Homebrew mpv $(brew list --versions mpv)"; echo "ffmpeg  Homebrew $(brew list --versions ffmpeg)"; } > deps.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q -p no:warnings
+
+      # PyInstaller copies libmpv and every Homebrew dylib it needs into the .app and
+      # rewrites their load paths; build_release.py then fails if any Mach-O in the bundle
+      # still points at /opt/homebrew, verifies the signature and smoke-tests the app.
+      - name: Build CuePlayback.app and DMG
+        run: |
+          TAG_ARGS=()
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then TAG_ARGS=(--tag "$GITHUB_REF_NAME"); fi
+          python scripts/build_release.py "${TAG_ARGS[@]}"
+          cp deps.txt dist/CuePlayback-macOS-deps.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CuePlayback-macOS
+          path: |
+            dist/CuePlayback-macOS.dmg
+            dist/CuePlayback-macOS-deps.txt
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # create the release and upload its assets
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: artifacts
+        run: |
+          sha256sum CuePlayback-Windows-x64.zip CuePlayback.exe CuePlayback-macOS.dmg > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cat CuePlayback-Windows-x64-deps.txt CuePlayback-macOS-deps.txt > bundled-components.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        working-directory: artifacts
+        run: |
+          FILES="CuePlayback-Windows-x64.zip CuePlayback.exe CuePlayback-macOS.dmg SHA256SUMS.txt bundled-components.txt"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" $FILES --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" $FILES --repo "$GITHUB_REPOSITORY" \
+              --title "CuePlayback ${TAG#v}" --generate-notes
+          fi

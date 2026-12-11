@@ -1460,6 +1460,12 @@ class MainWindow(QMainWindow):
         if total > 0:
             self.columns.setSizes([total * share // 100 for share in self.COLUMN_SHARES])
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not getattr(self, "_focused_once", False):
+            self._focused_once = True
+            self.table.setFocus(Qt.FocusReason.OtherFocusReason)  # transport keys work right away
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         # Keep ~28 / 48 / 24 until the operator drags a splitter handle themselves.
@@ -1672,6 +1678,9 @@ class MainWindow(QMainWindow):
         self.jump_edit.setFixedWidth(64)
         self.jump_edit.setToolTip("Type a cue number and press Enter to put it on standby")
         self.jump_edit.returnPressed.connect(self._jump_to_number)
+        # Only a click focuses it: as the first focusable widget it would otherwise take the
+        # keyboard at launch and swallow Space / Return, so GO would not fire.
+        self.jump_edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         status.addWidget(self.standby_label, 1)
         status.addWidget(self.jump_edit)
         status.addWidget(self.btn_loop)

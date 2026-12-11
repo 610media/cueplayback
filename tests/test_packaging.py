@@ -1,0 +1,174 @@
+"""Phase 6 packaging: PyInstaller spec, release script, CI workflow and frozen-app behaviour."""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QEvent, QObject  # noqa: E402
+from PySide6.QtGui import QFileOpenEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from cueplayback import __version__  # noqa: E402
+from cueplayback import main as app_main  # noqa: E402
+from cueplayback.utils import paths  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import build_release  # noqa: E402
+import fetch_windows_deps  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+# --------------------------------------------------------------------------- #
+# Spec / metadata
+# --------------------------------------------------------------------------- #
+def test_spec_bundles_icons_libmpv_and_mac_metadata():
+    spec = (ROOT / "cueplayback.spec").read_text(encoding="utf-8")
+    assert 'BUNDLE_ID = "net.cueplayback.app"' in spec and "bundle_identifier=BUNDLE_ID" in spec
+    assert '"cueplayback.ico" if IS_WIN else "cueplayback.icns"' in spec
+    assert '(str(p), "assets/icons")' in spec and '(str(p), "assets/bin")' in spec
+    assert "No libmpv in the bundle list" in spec  # refuses to build a player that can't play
+    for key in ("CFBundleDocumentTypes", "UTExportedTypeDeclarations", '"cueplay"', "net.cueplayback.show",
+                "CFBundleShortVersionString", "NSHighResolutionCapable"):
+        assert key in spec, key
+    assert "console=False" in spec and "upx=False" in spec and "argv_emulation=False" in spec
+    for icon in ("cueplayback.ico", "cueplayback.icns"):
+        assert (ROOT / "assets" / "icons" / icon).is_file()
+
+
+def test_build_output_is_gitignored():
+    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "build/" in ignored and "dist/" in ignored and "assets/bin/" in ignored
+
+
+def test_versions_agree_and_tag_is_checked():
+    assert build_release.pyproject_version() == __version__
+    build_release.check_version(f"v{__version__}")
+    build_release.check_version(f"refs/tags/v{__version__}")
+    build_release.check_version(None)
+    with pytest.raises(SystemExit):
+        build_release.check_version("v0.0.1")
+
+
+def test_windows_version_resource(tmp_path):
+    text = build_release.write_version_file(tmp_path / "v.txt").read_text(encoding="utf-8")
+    nums = tuple(int(x) for x in __version__.split(".")[:3]) + (0,)
+    assert f"filevers={nums}" in text and f"StringStruct('ProductVersion', '{__version__}')" in text
+    assert "StringStruct('OriginalFilename', 'CuePlayback.exe')" in text
+
+
+def test_dependency_asset_patterns():
+    names = ["mpv-dev-aarch64-20261210-git-afd386480c.7z", "mpv-dev-x86_64-v3-20261210-git-afd386480c.7z",
+             "mpv-dev-x86_64-20261210-git-afd386480c.7z", "mpv-x86_64-20261210-git-afd386480c.7z"]
+    assert [n for n in names if fetch_windows_deps.MPV_ASSET.match(n)] == ["mpv-dev-x86_64-20261210-git-afd386480c.7z"]
+    ff = ["ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip", "ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip",
+          "ffmpeg-n9.1-latest-win64-lgpl-9.1.zip", "ffmpeg-master-latest-win64-lgpl-shared.zip",
+          "ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip", "ffmpeg-n9.1-latest-winarm64-lgpl-shared-9.1.zip"]
+    assert [n for n in ff if fetch_windows_deps.FFMPEG_ASSET.match(n)] == [
+        "ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip", "ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip"]
+
+
+def test_release_workflow_shape():
+    wf = (ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8")
+    for needle in ('tags: ["v*"]', "workflow_dispatch:", "build-windows:", "runs-on: windows-latest",
+                   "build-macos:", "runs-on: macos-latest", "brew install mpv", "python -m pytest",
+                   "scripts/fetch_windows_deps.py", "scripts/build_release.py",
+                   "CuePlayback-Windows-x64.zip", "CuePlayback-macOS.dmg", "needs: [build-windows, build-macos]",
+                   "contents: write", "gh release create"):
+        assert needle in wf, needle
+    assert "secrets." in wf and wf.count("secrets.") == wf.count("secrets.GITHUB_TOKEN")  # no other secrets
+
+
+# --------------------------------------------------------------------------- #
+# Frozen path resolution
+# --------------------------------------------------------------------------- #
+def test_frozen_bundle_paths(monkeypatch, tmp_path):
+    meipass = tmp_path / "CuePlayback" / "_internal"
+    monkeypatch.setattr(sys, "_MEIPASS", str(meipass), raising=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "CuePlayback" / "CuePlayback.exe"))
+    assert paths.is_frozen()
+    assert paths.bundle_dir() == meipass
+    assert paths.assets_dir() == meipass / "assets" and paths.bin_dir() == meipass / "assets" / "bin"
+    dirs = paths._candidate_dirs()
+    assert dirs[0] == meipass / "assets" / "bin"  # bundled libmpv / ffmpeg win over PATH
+    assert (tmp_path / "CuePlayback").resolve() in [d.resolve() for d in dirs[:5]]  # folder of the exe
+    (meipass / "assets" / "bin").mkdir(parents=True)
+    exe = "ffprobe.exe" if paths.IS_WINDOWS else "ffprobe"
+    (meipass / "assets" / "bin" / exe).write_bytes(b"")
+    assert paths.find_executable("ffprobe") == meipass / "assets" / "bin" / exe
+
+
+def test_mac_app_frameworks_folder_is_searched(monkeypatch, tmp_path):
+    macos = tmp_path / "CuePlayback.app" / "Contents" / "MacOS"
+    monkeypatch.setattr(sys, "_MEIPASS", str(macos.parent / "Frameworks"), raising=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(macos / "CuePlayback"))
+    monkeypatch.setattr(paths, "IS_MACOS", True)
+    monkeypatch.setattr(paths, "IS_WINDOWS", False)
+    dirs = [d.resolve() for d in paths._candidate_dirs()]
+    assert (macos.parent / "Frameworks").resolve() in dirs
+    assert "libmpv.2.dylib" in paths.libmpv_filenames()  # the name Homebrew's real file has
+
+
+def test_user_cache_locations(monkeypatch, tmp_path):
+    monkeypatch.setattr(paths, "IS_WINDOWS", True)
+    monkeypatch.setattr(paths, "IS_MACOS", False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    assert paths.user_data_dir() == tmp_path / "Roaming" / "CuePlayback"
+    assert paths.log_dir() == tmp_path / "Roaming" / "CuePlayback" / "logs"
+    monkeypatch.setattr(paths, "IS_WINDOWS", False)
+    monkeypatch.setattr(paths, "IS_MACOS", True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    assert paths.user_data_dir() == tmp_path / "Library" / "Application Support" / "CuePlayback"
+
+
+# --------------------------------------------------------------------------- #
+# Frozen-app startup behaviour
+# --------------------------------------------------------------------------- #
+def test_packaged_app_logs_to_file_without_console(monkeypatch, tmp_path):
+    root = logging.getLogger()
+    saved = root.handlers[:], root.level
+    monkeypatch.setattr(sys, "stderr", None)  # a windowed exe has no console
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(paths, "log_dir", lambda: tmp_path / "logs")
+    try:
+        app_main._configure_logging()
+        logging.getLogger("cueplayback").info("hello from the packaged app")
+        for h in root.handlers:
+            h.flush()
+        assert "hello from the packaged app" in (tmp_path / "logs" / "cueplayback.log").read_text(encoding="utf-8")
+        assert not any(type(h) is logging.StreamHandler for h in root.handlers)
+    finally:
+        for h in root.handlers:
+            h.close()
+        root.handlers[:] = saved[0]
+        root.setLevel(saved[1])
+
+
+def test_file_args_skip_options_and_mac_psn(tmp_path):
+    show = tmp_path / "Gala.cueplay"
+    args = app_main._file_args(["CuePlayback", "-psn_0_12345", "--no-single-instance", str(show)])
+    assert args == [str(show.resolve())]
+
+
+def test_mac_file_open_events_are_collected(app):
+    f = app_main.FileOpenFilter()
+    seen = []
+    f.fileOpened.connect(seen.append)
+    target = QObject()
+    assert f.eventFilter(target, QFileOpenEvent("/Shows/Gala.cueplay"))
+    assert f.pending == ["/Shows/Gala.cueplay"] and seen == ["/Shows/Gala.cueplay"]
+    assert not f.eventFilter(target, QEvent(QEvent.Type.Show))

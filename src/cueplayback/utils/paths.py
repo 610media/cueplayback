@@ -68,6 +68,11 @@ def user_data_dir() -> Path:
     return base / "CuePlayback"
 
 
+def log_dir() -> Path:
+    """Where packaged builds write ``cueplayback.log`` (they have no console)."""
+    return user_data_dir() / "logs"
+
+
 def _candidate_dirs() -> list[Path]:
     dirs: list[Path] = [bin_dir()]
     meipass = getattr(sys, "_MEIPASS", None)

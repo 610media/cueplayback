@@ -626,6 +626,15 @@ def test_elided_label_fits_narrow_column(app):
     lbl.close()
 
 
+def test_launch_focus_leaves_transport_keys_live(window, app):
+    w = window
+    assert w.jump_edit.focusPolicy() == Qt.FocusPolicy.ClickFocus  # never focused by Tab / at launch
+    w.show()
+    app.processEvents()
+    assert w.focusWidget() is w.table
+    w.hide()
+
+
 def test_frame_readouts_and_remaining_thresholds(window):
     w = window
     cue = video_cue(fps=25.0)

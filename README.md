@@ -86,6 +86,35 @@ A dark, three-column live console (base `#14161A`, panels `#1C1F24`, cards `#252
 - **App icon**: the `qpb` artwork, kept in `cueplayback-icon.ai` in the project root (the single source; save it with *Create PDF Compatible File* on). It's used for the app, main and output windows and the taskbar, and as an inline favicon on the web pages. `python tools/make_icons.py` renders the artwork through QtPdf (no extra tools needed) at 4096 px, trims and centres it on a transparent square, and writes `assets/icons/`: PNGs from 16 to 1024, a 7-size `.ico` for Windows, an 11-entry `.icns` with @2x sizes for macOS, and `cueplayback.svg`. `--check` reports any file that is out of date with the artwork. The SVG and the favicon embed the rendered PNG rather than vector paths; to get true vectors, export an SVG from Illustrator.
 - **Show file**: still format v2 / revision 3. `color_tag` is optional, so older builds open these files.
 
+## Packaging & releases (Phase 6)
+
+CuePlayback ships as standalone apps: users need no Python, mpv or FFmpeg.
+
+| Platform | Download | Contents |
+|---|---|---|
+| Windows x64 | `CuePlayback-Windows-x64.zip` | `CuePlayback\CuePlayback.exe` plus its `_internal` folder (fast start; recommended) |
+| Windows x64 | `CuePlayback.exe` | the same app as one self-extracting file (slower start: it unpacks to `%TEMP%` on every launch) |
+| macOS (Apple Silicon) | `CuePlayback-macOS.dmg` | `CuePlayback.app`; drag it to Applications |
+
+Both bundle libmpv, ffmpeg and ffprobe in `assets/bin` inside the app, the `qpb` icons, and every Qt plugin they use. The macOS app registers `.cueplay` files (bundle id `net.cueplayback.app`), so double-clicking a show opens it. User caches (`thumbnails/`, `waveforms/`, `countdown/`) and the log file (`logs/cueplayback.log`; packaged builds have no console) live in `%APPDATA%\CuePlayback` on Windows and `~/Library/Application Support/CuePlayback` on macOS.
+
+**Build locally** (`pip install -r requirements.txt` adds PyInstaller):
+
+```powershell
+.\.venv\Scripts\python.exe scripts\build_release.py --ffmpeg-dir C:\path\to\ffmpeg\bin
+```
+
+This writes `dist\CuePlayback\`, `dist\CuePlayback-Windows-x64.zip` and `dist\CuePlayback.exe` (`--no-onefile` skips the single file). Use `--no-ffmpeg` to leave out thumbnails, waveforms and media info. On macOS, run `brew install mpv` and then `python3 scripts/build_release.py` to get `dist/CuePlayback.app` and `dist/CuePlayback-macOS.dmg`. Every build is launched once with `--smoke-test`, from an empty folder with a bare `PATH`, and fails unless libmpv loads from inside the bundle. On macOS the build also fails if any library in the app still points at Homebrew.
+
+**Release from GitHub**: `.github/workflows/build-release.yml` runs on `v*` tags and on demand (*Run workflow*):
+- `build-windows` downloads the newest shinchiro libmpv and BtbN's LGPL *shared* FFmpeg (`scripts/fetch_windows_deps.py`), runs the tests, then builds and smoke-tests both Windows downloads.
+- `build-macos` installs mpv with Homebrew, runs the tests, then builds, checks and smoke-tests the app and DMG.
+- On a tag, `release` publishes a GitHub Release with the three downloads, `SHA256SUMS.txt` and `bundled-components.txt`, which records the exact libmpv / FFmpeg builds bundled.
+
+The tag must match `__version__` (`src/cueplayback/__init__.py` and `pyproject.toml`), or the build stops. Pin the native builds for a reproducible release with `MPV_WINBUILD_TAG` / `FFMPEG_BRANCH` in the workflow.
+
+Not done yet: code signing. The Windows exe is unsigned (SmartScreen warns on first launch). The macOS app is ad-hoc signed and not notarized, so first launch needs right-click → *Open*, or *System Settings → Privacy & Security → Open Anyway*. Signing and notarization need a code-signing certificate and an Apple Developer ID. Intel Macs aren't built either (only `macos-latest`, arm64), and Windows `.cueplay` file association needs an installer (the zip registers nothing).
+
 ## Setup
 
 ```powershell
@@ -125,7 +154,7 @@ ffprobe reads duration, resolution and codecs when you add media. Install FFmpeg
 Or install it in editable mode (`pip install -e .[dev]`) and run `cueplayback` or `python -m cueplayback`.
 
 Flags:
-- `--smoke-test` builds the UI, prints engine status and quits.
+- `--smoke-test` builds the UI, prints engine, ffmpeg and icon status, and quits; it exits 1 if libmpv didn't load. `CUEPLAYBACK_SMOKE_REPORT=<file>` also writes the report to a file (a packaged exe has no console).
 - `--no-single-instance` allows a second copy to run.
 - Set `CUEPLAYBACK_DEBUG=1` for verbose logs.
 
@@ -177,6 +206,15 @@ src/cueplayback/
   utils/media_probe.py    ffprobe metadata extraction
   utils/app_icon.py       app icon: renders cueplayback-icon.ai (QtPdf), favicon, ICO / ICNS writers
   utils/waveform.py       ffmpeg waveform peaks: streaming envelope, 400 buckets, disk cache
+```
+
+```
+cueplayback.spec                    PyInstaller spec (Windows exe / macOS app, Info.plist, icons)
+cueplayback-icon.ai                 app icon artwork (source of assets/icons/)
+scripts/build_release.py            release build: bundle, smoke test, zip / DMG
+scripts/fetch_windows_deps.py       CI: download libmpv + LGPL FFmpeg for Windows
+tools/make_icons.py                 regenerate assets/icons/ from the artwork
+.github/workflows/build-release.yml tag-triggered Windows + macOS builds and GitHub Release
 ```
 
 ## Known notes

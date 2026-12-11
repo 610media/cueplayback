@@ -4,3 +4,6 @@ python-mpv>=1.0.7     # tested with 1.0.8 (needs the native libmpv in assets/bin
 
 # Development / tests
 pytest>=8.0           # tested with 9.2.0
+
+# Packaging (scripts/build_release.py)
+pyinstaller>=6.10    # tested with 6.22.3
