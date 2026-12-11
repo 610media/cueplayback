@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -80,15 +81,49 @@ def test_dependency_asset_patterns():
         "ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip", "ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip"]
 
 
+def workflow_jobs(text: str) -> dict[str, str]:
+    """Split the workflow's ``jobs:`` section into {job id: job body} (2-space job keys)."""
+    jobs = text.split("\njobs:\n", 1)[1]
+    parts = re.split(r"^  ([A-Za-z0-9_-]+):\n", jobs, flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
 def test_release_workflow_shape():
     wf = (ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8")
-    for needle in ('tags: ["v*"]', "workflow_dispatch:", "build-windows:", "runs-on: windows-latest",
-                   "build-macos:", "runs-on: macos-latest", "brew install mpv", "python -m pytest",
-                   "scripts/fetch_windows_deps.py", "scripts/build_release.py",
-                   "CuePlayback-Windows-x64.zip", "CuePlayback-macOS.dmg", "needs: [build-windows, build-macos]",
-                   "contents: write", "gh release create"):
+    for needle in ('tags: ["v*"]', "workflow_dispatch:", "brew install mpv", "python -m pytest",
+                   "scripts/fetch_windows_deps.py", "scripts/build_release.py"):
         assert needle in wf, needle
     assert "secrets." in wf and wf.count("secrets.") == wf.count("secrets.GITHUB_TOKEN")  # no other secrets
+
+    jobs = workflow_jobs(wf)
+    assert set(jobs) == {"build-windows", "build-macos", "release", "release-macos"}
+    assert "runs-on: windows-latest" in jobs["build-windows"]
+    assert "runs-on: macos-15\n" in jobs["build-macos"]  # pinned arm64 image, not macos-latest
+
+
+def test_macos_outage_never_blocks_the_windows_release():
+    jobs = workflow_jobs((ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8"))
+    win, mac = jobs["release"], jobs["release-macos"]
+
+    # The Windows release waits only for the Windows build...
+    assert "needs: [build-windows]\n" in win and "build-macos" not in win
+    assert "!cancelled()" in win and "needs.build-windows.result == 'success'" in win
+    assert "github.ref_type == 'tag'" in win and "startsWith(github.ref_name, 'v')" in win
+    # ...and the DMG is added to that same release only when the macOS build succeeds
+    # (a re-run of build-macos re-runs this dependent job too).
+    assert "needs: [build-macos, release]" in mac
+    assert "needs.build-macos.result == 'success'" in mac and "needs.release.result == 'success'" in mac
+
+    for body, files in ((win, ["CuePlayback-Windows-x64.zip", "CuePlayback.exe", "SHA256SUMS-Windows.txt"]),
+                        (mac, ["CuePlayback-macOS.dmg", "SHA256SUMS-macOS.txt"])):
+        assert "contents: write" in body
+        # Third-party action with write access: pinned to a full commit, updating in place.
+        assert re.search(r"uses: softprops/action-gh-release@[0-9a-f]{40}  # v2\.", body)
+        assert "tag_name: ${{ github.ref_name }}" in body and "overwrite_files: true" in body
+        assert "fail_on_unmatched_files: true" in body
+        for f in files:
+            assert f"artifacts/{f}" in body, f
+    assert "CuePlayback-macOS.dmg" not in win and "CuePlayback.exe" not in mac
 
 
 # --------------------------------------------------------------------------- #

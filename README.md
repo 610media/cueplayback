@@ -108,12 +108,13 @@ This writes `dist\CuePlayback\`, `dist\CuePlayback-Windows-x64.zip` and `dist\Cu
 
 **Release from GitHub**: `.github/workflows/build-release.yml` runs on `v*` tags and on demand (*Run workflow*):
 - `build-windows` downloads the newest shinchiro libmpv and BtbN's LGPL *shared* FFmpeg (`scripts/fetch_windows_deps.py`), runs the tests, then builds and smoke-tests both Windows downloads.
-- `build-macos` installs mpv with Homebrew, runs the tests, then builds, checks and smoke-tests the app and DMG.
-- On a tag, `release` publishes a GitHub Release with the three downloads, `SHA256SUMS.txt` and `bundled-components.txt`, which records the exact libmpv / FFmpeg builds bundled.
+- `build-macos` (on the pinned `macos-15` arm64 image) installs mpv with Homebrew, runs the tests, then builds, checks and smoke-tests the app and DMG.
+- On a tag, `release` publishes the GitHub Release as soon as `build-windows` passes: the zip, the exe, `SHA256SUMS-Windows.txt` and `CuePlayback-Windows-x64-deps.txt` (the exact libmpv / FFmpeg builds bundled). It doesn't wait for macOS.
+- `release-macos` then adds `CuePlayback-macOS.dmg`, `SHA256SUMS-macOS.txt` and `CuePlayback-macOS-deps.txt` to the same release when `build-macos` passes. If the macOS job fails or never gets a runner, the release ships Windows-only; open the run and use *Re-run failed jobs* later, which rebuilds macOS and attaches the DMG.
 
 The tag must match `__version__` (`src/cueplayback/__init__.py` and `pyproject.toml`), or the build stops. Pin the native builds for a reproducible release with `MPV_WINBUILD_TAG` / `FFMPEG_BRANCH` in the workflow.
 
-Not done yet: code signing. The Windows exe is unsigned (SmartScreen warns on first launch). The macOS app is ad-hoc signed and not notarized, so first launch needs right-click → *Open*, or *System Settings → Privacy & Security → Open Anyway*. Signing and notarization need a code-signing certificate and an Apple Developer ID. Intel Macs aren't built either (only `macos-latest`, arm64), and Windows `.cueplay` file association needs an installer (the zip registers nothing).
+Not done yet: code signing. The Windows exe is unsigned (SmartScreen warns on first launch). The macOS app is ad-hoc signed and not notarized, so first launch needs right-click → *Open*, or *System Settings → Privacy & Security → Open Anyway*. Signing and notarization need a code-signing certificate and an Apple Developer ID. Intel Macs aren't built either (only `macos-15`, arm64), and Windows `.cueplay` file association needs an installer (the zip registers nothing).
 
 ## Setup
 

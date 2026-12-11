@@ -2,6 +2,8 @@ name: Build & Release
 
 # Push a version tag (git tag v1.0.0 && git push origin v1.0.0) to build both
 # installers and publish a GitHub Release. "Run workflow" builds without releasing.
+# The Windows downloads are published as soon as build-windows passes; the macOS DMG
+# is added to the same release when build-macos passes, even on a later re-run.
 on:
   push:
     tags: ["v*"]
@@ -68,7 +70,10 @@ jobs:
           compression-level: 0  # already compressed
 
   build-macos:
-    runs-on: macos-latest  # Apple Silicon (arm64)
+    # Pinned Apple Silicon (arm64) image rather than the floating macos-latest label.
+    # If this pool is congested the Windows release is still published (see the
+    # release jobs below); re-run this job later to add the DMG to the same release.
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -112,35 +117,73 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # Publishing is split per platform so a macOS runner outage (or a long queue) never
+  # holds back the Windows release: `release` waits only for build-windows and creates
+  # the release; `release-macos` adds the DMG to that same release whenever
+  # build-macos succeeds, including when it is re-run later ("Re-run failed jobs"
+  # re-runs build-macos and then release-macos). Each platform publishes its own
+  # checksum and bundled-components files, so neither job overwrites the other's.
   release:
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    needs: [build-windows, build-macos]
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
+    needs: [build-windows]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write  # create the release and upload its assets
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: CuePlayback-Windows-x64
           path: artifacts
-          merge-multiple: true
 
       - name: Checksums
         working-directory: artifacts
         run: |
-          sha256sum CuePlayback-Windows-x64.zip CuePlayback.exe CuePlayback-macOS.dmg > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          cat CuePlayback-Windows-x64-deps.txt CuePlayback-macOS-deps.txt > bundled-components.txt
+          sha256sum CuePlayback-Windows-x64.zip CuePlayback.exe > SHA256SUMS-Windows.txt
+          cat SHA256SUMS-Windows.txt
 
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+      - name: Publish GitHub Release (Windows)
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: CuePlayback ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          files: |
+            artifacts/CuePlayback-Windows-x64.zip
+            artifacts/CuePlayback.exe
+            artifacts/SHA256SUMS-Windows.txt
+            artifacts/CuePlayback-Windows-x64-deps.txt
+
+  release-macos:
+    # Needs `release` too, so the release already exists and the two jobs never race
+    # to create it. Skipped (not failed) when build-macos fails or never gets a runner.
+    if: ${{ !cancelled() && needs.build-macos.result == 'success' && needs.release.result == 'success' }}
+    needs: [build-macos, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write  # upload assets to the existing release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CuePlayback-macOS
+          path: artifacts
+
+      - name: Checksums
         working-directory: artifacts
         run: |
-          FILES="CuePlayback-Windows-x64.zip CuePlayback.exe CuePlayback-macOS.dmg SHA256SUMS.txt bundled-components.txt"
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$TAG" $FILES --clobber --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$TAG" $FILES --repo "$GITHUB_REPOSITORY" \
-              --title "CuePlayback ${TAG#v}" --generate-notes
-          fi
+          sha256sum CuePlayback-macOS.dmg > SHA256SUMS-macOS.txt
+          cat SHA256SUMS-macOS.txt
+
+      - name: Add the DMG to the GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
+        with:
+          tag_name: ${{ github.ref_name }}  # existing release: only adds/replaces these files
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          files: |
+            artifacts/CuePlayback-macOS.dmg
+            artifacts/SHA256SUMS-macOS.txt
+            artifacts/CuePlayback-macOS-deps.txt
