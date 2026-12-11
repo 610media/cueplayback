@@ -73,7 +73,13 @@ def test_clear_recent(recent, tmp_path):
 
 def test_open_recent_menu_lists_files_and_clear(recent, tmp_path, monkeypatch):
     monkeypatch.setattr("cueplayback.ui.thumbnails.user_data_dir", lambda: tmp_path)
+    from PySide6.QtCore import QSettings
+
+    from cueplayback.ui import main_window
     from cueplayback.ui.main_window import MainWindow
+
+    ini = str(tmp_path / "app.ini")  # the window's own settings never touch the user's
+    monkeypatch.setattr(main_window, "QSettings", lambda *_a, **_k: QSettings(ini, QSettings.Format.IniFormat))
 
     a, b = _shows(tmp_path, 2)
     w = MainWindow()

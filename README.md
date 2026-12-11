@@ -62,10 +62,29 @@ Everything in this phase is **off until you turn it on**. While off it creates n
   - Safety: commands need POST; a browser page from another site can't trigger them (Origin / Host checks, which also block DNS rebinding); remote control can be switched off (views stay up); an optional API key (`X-API-Key` header or `?key=`); and the server can listen on this computer only.
 - **Spoken / tone audio countdown** (Show Control → *Audio Countdown*). Announces "one minute, thirty seconds, ten, five, four, three, two, one" for the cue on air, or plays pips, on a **separate cue / comms audio device** through its own small libmpv player, never through the PGM decks. Voice clips are rendered once with the Windows speech engine (tones elsewhere). Seeks never trigger a burst of announcements, paused cues stay silent, and infinite loops are skipped. The announce points are editable.
 - **Portable bundles** (File → *Export Portable Bundle…*). Copies the show plus every media file, thumbnail and subtitle file into one folder (`<Name>/<Name>.cueplay` + `Media/`). A file used by several cues is copied once, and clashing names get ` (2)`. Bundle shows store `Media/...` relative paths only, so a copied bundle never reaches back to the original media. Copying runs in the background with progress and Cancel (partial files are removed); missing files are listed before you start.
-- **Keyboard shortcut profiles** (Show Control → *Keyboard Shortcuts…*): *Default CuePlayback* (the Phase 2 keys), *Mitti Classic* (a Mitti-style layout: Space = GO, ↑/↓ = previous / next, P = play/pause), plus your own profiles (Duplicate, then edit: two keys per command, with conflict warnings). The active profile is remembered. Menu hints and the transport hint line follow it.
+- **Keyboard shortcut profiles** (Show Control → *Keyboard Shortcuts…*): *Default CuePlayback* (the Phase 2 keys), *Spacebar GO (Broadcast)* (a common broadcast layout: Space = GO, ↑/↓ = previous / next, P = play/pause; a profile saved under its earlier name is switched to this one automatically), plus your own profiles (Duplicate, then edit: two keys per command, with conflict warnings). The active profile is remembered. Menu hints and the transport hint line follow it.
 - **Subtitles per cue** (inspector → *Subtitles*): show embedded subtitle tracks (listed by ffprobe with language / title) or load an external `.srt` / `.ass` / `.ssa` / `.vtt` file. Rendered by libmpv (`sub-files` / `sid`) into the output, and toggling applies live. Subtitle files are stored with relative paths and included in bundles.
 - **Blackmagic DeckLink playout hook** (Show Control → *DeckLink Playout*): set per output (device, video mode from 720p to 2160p, 10-bit v210 / 8-bit YUV / BGRA, genlock to reference, synchronous start). When enabled, the output's composited frame is scaled to the mode's raster on the GPU and handed to a DeckLink sink. The card is driven by an optional bridge module, `cueplayback_decklink`, built against Blackmagic's Desktop Video SDK (the SDK's licence keeps it out of this repo; the interface is documented in `core/decklink.py`). Without the bridge or a card, the panel says so and outputs simply stay on screen. 10-bit falls back to 8-bit on cards without it, and genlock is ignored without a reference input.
 - **Show file**: still format v2 / revision 3. The new fields (subtitles, per-output DeckLink settings, `portable`) are optional, so Phase 3 builds still open these files.
+
+## Features (Phase 5: console redesign)
+
+A dark, three-column live console (base `#14161A`, panels `#1C1F24`, cards `#252930`, 1px `#2F353F` borders). The columns split about 28 / 48 / 24 and keep that split as the window resizes until you drag a divider.
+
+- **Left: transport and cue cards.** A compact transport strip with a big **GO**, Play/Pause, Stop, Prev / Next, **⟲ LOOP** and **→ AUTO** toggles (for the selected cue, or the standby cue), a quick **Jump #** box (type a cue number, press Enter, and it goes on standby), the standby line, an amber-red **PANIC**, and ＋Media / ＋Separator / ＋Black / ＋Pause / Remove / 🌐 Web. Below it are the group strip and the cue list. Each cue is now a dense two-row **cue card**:
+  - Row 1: a status bar on the left edge (green live, amber paused, blue loading, yellow standby, otherwise the cue's colour tag), the number badge, the group pill (`→` means an output override) and the bold name, with the type on the right.
+  - Row 2: the thumbnail, then `IN` (trim in) and `TRT` (running time after trim and speed), then badges: LOOP, AUTO → / GOTO n / LINK, the transition (e.g. `XF|FTB`), ♪ / ♪2 / MUTE and CC.
+  - Clicking LOOP, the audio badge or CC toggles it on the spot (live cues follow on the next engine tick). Drag-and-drop import, reordering, the right-click menu and separator banners work as before.
+- **Centre: readouts, hero preview and waveform timeline.**
+  - Large **ELAPSED** / **REMAINING** readouts in broadcast `HH:MM:SS:FF` at the media's frame rate (25 when unknown). They scale to the column width, and REMAINING turns amber under 30 s and red under 10 s. Between them sit the preview-output and display selectors, Test Card, Show and Outputs….
+  - A cue name and state chip, then the **hero program monitor** on a dark checkerboard matte, with a `resolution · fps · HW/SW decode · dropped` badge while a cue is on air. The preview is still read back only while something is on air or changing; the readback is capped at 1280×720 pixels, so high-DPI laptops don't pay for native-resolution grabs.
+  - The **timeline scrubber**: a time ruler, the cue's audio waveform (played part tinted), shaded trim regions with In / Out brackets, and a playhead that follows the mouse. The 50 ms seek coalescing and the frame-accurate release seek are unchanged. Stills, silent clips and files without audio show a plain level bar.
+- **Waveforms** are about 400 peak buckets per file. ffmpeg decodes them on one lowest-priority background thread (single-threaded, below-normal process priority, no window), and they are cached in `%APPDATA%/CuePlayback/waveforms` (one 400-byte file per media file, keyed by path, size and modification time). They are only computed for the cue shown in the scrubber, never in bulk, so loading a 50-cue folder decodes nothing. A cue that is still loading never starts a decode.
+- **Right: inspector in collapsible sections**: Media Info (collapsed by default, and only polled while open), General & Color Tag (new per-cue **colour tag**, saved in the show), Timing / Speed / Loop & Goto, Transitions, Audio & Multi-Track Routing, Subtitles / Closed Captions, and Geometry / Output Routing. The thumbnail box is gone; the card shows it. Sections with nothing to edit for the selected cue hide, and the open / closed state is remembered.
+- Live decoder polling (Media Info, the fps badge) pauses while a deck is loading or the operator is scrubbing. Those reads are synchronous mpv calls, and skipping them keeps GO-to-first-frame time and scrubbing as fast as before.
+- **Transport Play/Pause** is a drawn vector symbol whose colours show the state: playing lights the triangle green (bars grey), paused lights the bars amber (triangle grey), and stopped shows both in white. The standby line reads `NEXT: 4. Name` (cut off with … and shown in full in the tooltip), `NEXT: End of List` or `STANDBY: Ready`.
+- **App icon**: the `qpb` artwork, kept in `cueplayback-icon.ai` in the project root (the single source; save it with *Create PDF Compatible File* on). It's used for the app, main and output windows and the taskbar, and as an inline favicon on the web pages. `python tools/make_icons.py` renders the artwork through QtPdf (no extra tools needed) at 4096 px, trims and centres it on a transparent square, and writes `assets/icons/`: PNGs from 16 to 1024, a 7-size `.ico` for Windows, an 11-entry `.icns` with @2x sizes for macOS, and `cueplayback.svg`. `--check` reports any file that is out of date with the artwork. The SVG and the favicon embed the rendered PNG rather than vector paths; to get true vectors, export an SVG from Illustrator.
+- **Show file**: still format v2 / revision 3. `color_tag` is optional, so older builds open these files.
 
 ## Setup
 
@@ -140,26 +159,31 @@ src/cueplayback/
   core/audio_countdown.py spoken / tone countdown on a separate audio device
   core/shortcut_profiles.py keyboard shortcut profiles (QSettings)
   core/decklink.py        DeckLink backend hook, video modes, pixel formats, graceful fallback
-  ui/main_window.py       operator console, inspector, transport, preview, output routing
+  ui/main_window.py       three-column operator console, inspector sections, transport, preview stage
   ui/render_hub.py        shared GL context: renders each libmpv deck once into a texture
   ui/output_window.py     output windows + compositor (opacity / blend / canvas slicing shader)
   ui/output_manager.py    Configure Outputs dialog (instance, mode, outputs, groups, canvas)
   ui/show_control.py      Show Control settings, Keyboard Shortcuts dialog, bundle export worker
   ui/group_strip.py       per-group status / stop tiles and cue filter
-  ui/cue_table.py         cue list model/view with drag & drop, separators, thumbnails
-  ui/scrub_bar.py         interactive progress / scrub bar
+  ui/cue_table.py         cue list model/view drawn as cue cards (card_data bindings), drag & drop, separators
+  ui/scrub_bar.py         timeline ruler + audio waveform scrubber (coalesced seeks)
+  ui/waveforms.py         background waveform peaks manager (one low-priority worker)
+  ui/collapsible.py       collapsible inspector sections
   ui/thumbnails.py        background thumbnail generation + cache
   ui/media_info_panel.py  live codec / decoder / CPU info
   ui/test_card.py         broadcast test card renderer + settings dialog
   ui/styles.py            dark AV stylesheet
   utils/paths.py          PyInstaller-safe resources, libmpv/ffprobe discovery
   utils/media_probe.py    ffprobe metadata extraction
+  utils/app_icon.py       app icon: renders cueplayback-icon.ai (QtPdf), favicon, ICO / ICNS writers
+  utils/waveform.py       ffmpeg waveform peaks: streaming envelope, 400 buckets, disk cache
 ```
 
 ## Known notes
 
 - Running under `python -X dev` on Python 3.14 crashes at interpreter exit. This comes from PySide6 + 3.14's debug allocator: an empty PySide6 app does the same. Normal runs exit cleanly.
 - Windowed output windows can't be closed, only minimised, because outputs must keep rendering. Use Outputs → Bring Output Windows to Front to get them back.
+- Waveforms need ffmpeg on PATH (like video thumbnails); without it the scrubber shows a level bar. Trim In / Out are shown on the timeline; edit them in the inspector (the brackets aren't draggable).
 - The scrub bar and the ELAPSED / REMAINING readouts follow the most recently fired group that is still on air.
 - A saved display assignment is applied only if that display is connected and more than one display is present; otherwise the output opens windowed.
 - DeckLink output needs the `cueplayback_decklink` bridge and a card. Neither is in this repository, so SDI playout itself has not been tested on hardware; the hook, settings and fallback are covered by tests. While DeckLink is enabled on an output, that output reads one frame back from the GPU per rendered frame (only then).

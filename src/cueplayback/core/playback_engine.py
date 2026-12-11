@@ -1145,7 +1145,7 @@ class GroupEngine(QObject):
             if cur.loop_finite and cue.loop_count:
                 st.loop_label = f"PLAY {min(cur.plays_done + 1, cue.loop_count)}/{cue.loop_count}"
             elif st.looping and cue.cue_type.is_timed:
-                st.loop_label = "LOOP âˆž"
+                st.loop_label = "LOOP ∞"
             if not st.loading:
                 st.elapsed, st.remaining, st.duration, _eof = cur.times()
                 st.seekable = cur.phase is DeckPhase.LIVE and st.duration is not None and not math.isinf(st.duration)

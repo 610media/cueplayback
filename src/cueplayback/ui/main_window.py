@@ -7,15 +7,21 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QKeyCombination, QObject, QPoint, QRunnable, QSettings, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QKeyCombination, QObject, QPoint, QRectF, QRunnable, QSettings, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
+    QColor,
     QDesktopServices,
+    QFont,
+    QFontMetrics,
     QGuiApplication,
     QImage,
     QKeyEvent,
     QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPalette,
     QPixmap,
     QScreen,
 )
@@ -29,7 +35,6 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -48,8 +53,8 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
-    QTabWidget,
     QTextEdit,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -75,7 +80,7 @@ from cueplayback.core.cue_model import (
     cue_type_for_path,
     format_timecode,
 )
-from cueplayback.core.cue_model import SUBTITLE_EXTENSIONS, AudioTrackSetting
+from cueplayback.core.cue_model import CUE_COLOR_TAGS, SUBTITLE_EXTENSIONS, AudioTrackSetting, format_tc_frames
 from cueplayback.core.audio_countdown import AudioCountdown, CountdownSettings
 from cueplayback.core.decklink import DeckLinkBackend
 from cueplayback.core.playback_engine import PlaybackEngine, PlaybackStatus
@@ -90,6 +95,7 @@ from cueplayback.core.show_serializer import (
 from cueplayback.core.shortcut_profiles import COMMANDS, ShortcutProfiles
 from cueplayback.core.web_server import ServerSettings, ShowControlServer
 from cueplayback.ui import styles
+from cueplayback.ui.collapsible import CollapsibleSection, form_has_visible_rows, make_form
 from cueplayback.ui.cue_table import CueTableModel, CueTableView, external_drop_action, local_paths
 from cueplayback.ui.group_strip import GroupStrip
 from cueplayback.ui.media_info_panel import MediaInfoPanel
@@ -107,12 +113,15 @@ from cueplayback.ui.show_control import (
 )
 from cueplayback.ui.test_card import TestCardDialog
 from cueplayback.ui.thumbnails import ThumbnailManager
+from cueplayback.ui.waveforms import WaveformManager
+from cueplayback.utils.app_icon import app_icon
 from cueplayback.utils.media_probe import find_ffprobe, probe_media_safe
 from cueplayback.utils.paths import bin_dir, expected_libmpv_name
 
 log = logging.getLogger(__name__)
 
 PREVIEW_FPS = 10
+PREVIEW_MAX_PIXELS = 1280 * 720  # confidence-monitor readback budget (device pixels)
 PREVIEW_PAUSED_INTERVAL_S = 0.5  # paused & nothing animating: 2 fps is plenty
 GO_DEBOUNCE_S = 0.25  # swallow accidental double GO
 MEDIA_FILTER = "Media files (" + " ".join(f"*{e}" for e in sorted(MEDIA_EXTENSIONS)) + ");;All files (*)"
@@ -121,6 +130,9 @@ TEXT_INPUTS = (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)
 SUBTITLE_FILTER = "Subtitles (" + " ".join(f"*{e}" for e in sorted(SUBTITLE_EXTENSIONS)) + ");;All files (*)"
 KEY_WEB = "showControl/web"
 KEY_COUNTDOWN = "showControl/countdown"
+KEY_SECTIONS = "ui/inspectorSections"
+REMAINING_WARN_S = 30.0  # amber
+REMAINING_CRITICAL_S = 10.0  # red
 
 
 def is_elevated() -> bool:
@@ -295,13 +307,33 @@ class InspectorPanel(QWidget):
         self._thumbs = thumbs
         thumbs.thumbnailReady.connect(self._on_thumb)
 
-        self.thumb = QLabel()
-        self.thumb.setFixedSize(160, 90)
-        self.thumb.setObjectName("previewScreen")
-        self.thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.thumb.setToolTip("Right-click a cue (or use the button) to set a custom thumbnail")
+        # No thumbnail box: the cue card already shows it, so the controls sit higher.
         self.thumb_btn = QPushButton("Custom Thumbnail…")
+        self.thumb_btn.setToolTip("Pick the image shown on this cue's card (also on the cue's right-click menu)")
         self.thumb_btn.clicked.connect(lambda: self._cue and self.thumbnailRequested.emit(self._cue.id))
+        # Phase 5: operator colour tag (cue card edge / separator banner colour)
+        self.color_buttons: list[QToolButton] = []
+        self.color_row = QWidget()
+        color_lay = QHBoxLayout(self.color_row)
+        color_lay.setContentsMargins(0, 0, 0, 0)
+        color_lay.setSpacing(4)
+        for color in (None, *CUE_COLOR_TAGS):
+            b = QToolButton()
+            b.setCheckable(True)
+            b.setAutoExclusive(True)
+            b.setFixedSize(20, 20)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setProperty("tag", color or "")
+            b.setToolTip(color or "No colour tag")
+            b.setText("" if color else "✕")
+            b.setStyleSheet(
+                f"QToolButton {{ background: {color or 'transparent'}; border: 1px solid #3B424D; border-radius: 10px;"
+                f" font-size: 8pt; color: #8B93A1; padding: 0; }}"
+                "QToolButton:checked { border: 2px solid #ffffff; }")
+            b.clicked.connect(self._apply_color_tag)
+            color_lay.addWidget(b)
+            self.color_buttons.append(b)
+        color_lay.addStretch(1)
 
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("Cue name")
@@ -392,35 +424,65 @@ class InspectorPanel(QWidget):
         self.subs_file_btn.setToolTip("Load an external .srt / .ass subtitle file for this cue")
         self.subs_file_btn.clicked.connect(self._choose_subtitle_file)
 
-        form = self.form = QFormLayout()
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        form.setHorizontalSpacing(12)
-        form.setVerticalSpacing(8)
-        form.addRow(_row(self.thumb, self.thumb_btn, stretch_first=False))
-        form.addRow("Name", self.name_edit)
-        form.addRow("Type", self.type_label)
-        form.addRow("File", self.file_label)
-        form.addRow("Media", self.media_label)
+        # Collapsible sections. ``self.form`` is the Timing / Speed / Loop & Goto form.
+        general = make_form()
+        general.addRow("Name", self.name_edit)
+        general.addRow("Type", self.type_label)
+        general.addRow("File", self.file_label)
+        general.addRow("Media", self.media_label)
+        general.addRow("Color Tag", self.color_row)
+        general.addRow("Thumbnail", self.thumb_btn)
+        form = self.form = make_form()
         form.addRow("Trim In", _row(self.trim_in, self.trim_in_tc))
         form.addRow("Trim Out", _row(self.trim_out, self.trim_out_tc))
         form.addRow("Hold", self.hold)
         form.addRow("Speed", _row(self.speed, self.pitch))
-        form.addRow("In Transition", _row(self.in_type, self.fade_in))
-        form.addRow("Out Transition", _row(self.out_type, self.fade_out))
-        form.addRow("Volume", _row(self.volume, self.volume_label))
-        form.addRow("Opacity", _row(self.opacity, self.opacity_label))
         form.addRow("Follow Action", self.follow_combo)
         form.addRow("Play Count", self.loop_count)
         form.addRow("Then", self.loop_then)
         form.addRow("Goto Cue", self.goto_combo)
-        form.addRow("Group", _row(self.group_combo, self.link_next))
-        form.addRow("Output", self.output_combo)
-        form.addRow("Audio Tracks", self.track_table)
-        form.addRow("Audio Device", self.device_combo)
-        form.addRow("Subtitles", _row(self.subs_combo, self.subs_on, self.subs_file_btn))
+        trans = make_form()
+        trans.addRow("In", _row(self.in_type, self.fade_in))
+        trans.addRow("Out", _row(self.out_type, self.fade_out))
+        audio = make_form()
+        audio.addRow("Volume", _row(self.volume, self.volume_label))
+        audio.addRow("Tracks", self.track_table)
+        audio.addRow("Device", self.device_combo)
+        subs = make_form()
+        subs.addRow("Subtitles", _row(self.subs_combo, self.subs_on, self.subs_file_btn))
+        geo = make_form()
+        geo.addRow("Group", _row(self.group_combo, self.link_next))
+        geo.addRow("Output", self.output_combo)
+        geo.addRow("Opacity", _row(self.opacity, self.opacity_label))
+        self._forms = [general, form, trans, audio, subs, geo]
+        # Let every editor shrink to the (narrow) right column instead of being clipped.
+        for w in (self.trim_in, self.trim_out, self.hold, self.speed, self.fade_in, self.fade_out, self.loop_count):
+            w.setMinimumWidth(64)
+            w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        for combo in (self.in_type, self.out_type, self.follow_combo, self.loop_then, self.goto_combo,
+                      self.group_combo, self.output_combo, self.device_combo, self.subs_combo):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(6)
+        for lbl in (self.trim_in_tc, self.trim_out_tc, self.file_label, self.media_label, self.type_label):
+            lbl.setMinimumWidth(0)
+            lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.pitch.setText("Keep pitch")
+        self.pitch.setToolTip("Pitch correction: keep the audio pitch when the speed changes")
+        self.track_table.setMinimumWidth(0)
+        self.sections: dict[str, CollapsibleSection] = {}
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(10, 10, 10, 10)
-        outer.addLayout(form)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        for key, title, f in (("general", "General & Color Tag", general),
+                              ("timing", "Timing, Speed, Loop & Goto", form),
+                              ("transitions", "Transitions", trans),
+                              ("audio", "Audio & Multi-Track Routing", audio),
+                              ("subtitles", "Subtitles / Closed Captions", subs),
+                              ("geometry", "Geometry / Output Routing", geo)):
+            section = CollapsibleSection(title, f)
+            self.sections[key] = section
+            outer.addWidget(section)
+        self._section_forms = dict(zip(self.sections, self._forms))
         outer.addStretch(1)
 
         self.name_edit.editingFinished.connect(self._apply_name)
@@ -469,22 +531,44 @@ class InspectorPanel(QWidget):
         for field, visible in mapping.items():
             # Rows built with _row() wrap the editor in a container widget.
             container = field.parentWidget()
-            target = container if container is not None and container is not self else field
-            self.form.setRowVisible(target, visible)
+            target = field
+            if container is not None and container is not self and container.objectName() != "sectionBody":
+                target = container
+            for form in self._forms:
+                if form.getWidgetPosition(target)[0] >= 0:
+                    form.setRowVisible(target, visible)
+                    break
+        for key, section in self.sections.items():  # a section with nothing to edit is hidden
+            section.setVisible(form_has_visible_rows(self._section_forms[key]))
+
+    def row_visible(self, field: QWidget) -> bool:
+        """Is ``field``'s row shown (in whichever section's form holds it)?"""
+        container = field.parentWidget()
+        for target in (field, container):
+            for form in self._forms:
+                if target is not None and form.getWidgetPosition(target)[0] >= 0:
+                    return form.isRowVisible(target)
+        return False
 
     def _on_thumb(self, cue_id: str) -> None:
-        if self._cue is not None and self._cue.id == cue_id:
-            self._refresh_thumb()
+        pass  # thumbnails live on the cue cards now
 
     def _refresh_thumb(self) -> None:
-        cue = self._cue
-        pix = self._thumbs.full(cue) if cue is not None else None
-        if pix is not None:
-            self.thumb.setPixmap(pix)
-        else:
-            self.thumb.clear()
-            glyph = {"audio": "♪", "blackout": "■ BLACK", "pause": "❚❚ PAUSE"}
-            self.thumb.setText(glyph.get(cue.cue_type.value, "") if cue else "")
+        pass
+
+    def _apply_color_tag(self) -> None:
+        if self._loading or self._cue is None:
+            return
+        tag = next((b.property("tag") for b in self.color_buttons if b.isChecked()), "") or None
+        if tag != self._cue.color_tag:
+            self._cue.color_tag = tag
+            self._emit()
+
+    def _populate_color_tag(self, cue: Cue | None) -> None:
+        tag = cue.color_tag if cue is not None else None
+        for b in self.color_buttons:
+            if (b.property("tag") or None) == tag:
+                b.setChecked(True)
 
     def set_cue(self, cue: Cue | None, cues: CueList | None) -> None:
         if cue is not self._cue:
@@ -503,7 +587,7 @@ class InspectorPanel(QWidget):
             self.out_type, self.fade_in, self.fade_out, self.volume, self.opacity, self.follow_combo,
             self.loop_count, self.loop_then, self.goto_combo, self.thumb_btn,
             self.group_combo, self.output_combo, self.link_next, self.track_table, self.device_combo,
-            self.subs_on, self.subs_combo, self.subs_file_btn,
+            self.subs_on, self.subs_combo, self.subs_file_btn, *self.color_buttons,
         )
         for w in editors:
             w.setEnabled(cue is not None)
@@ -516,6 +600,7 @@ class InspectorPanel(QWidget):
             self._update_visibility()
             return
         timed = cue.cue_type.is_timed
+        self._populate_color_tag(cue)
         self.name_edit.setText(cue.name)
         self.type_label.setText(cue.cue_type.label)
         if cue.media_path:
@@ -710,7 +795,10 @@ class InspectorPanel(QWidget):
         finite = loop_rows and self.loop_count.value() > 0
         goto = playable and (follow is FollowAction.GOTO or (finite and self._then() is FollowAction.GOTO))
         self._rows({
-            self.thumb: playable,
+            self.name_edit: cue is not None,
+            self.type_label: True,
+            self.color_row: cue is not None,
+            self.thumb_btn: playable,
             self.file_label: media,
             self.media_label: media,
             self.trim_in: timed,
@@ -828,12 +916,254 @@ class InspectorPanel(QWidget):
 
 
 # --------------------------------------------------------------------------- #
+# Transport widgets
+# --------------------------------------------------------------------------- #
+class PlayPauseButton(QPushButton):
+    """Play / Pause button drawn as a vector broadcast symbol: a bold play triangle
+    right beside two pause bars, all the same height.
+
+    The button frame still comes from the style sheet; only the glyph is painted.
+    Its colours show the transport state: playing lights the triangle green, paused
+    lights the bars amber, and stopped / idle draws both in plain white.
+    """
+
+    IDLE, PLAYING, PAUSED = "idle", "playing", "paused"
+    PLAY_GREEN = QColor("#22C55E")
+    PAUSE_AMBER = QColor("#F59E0B")
+    NEUTRAL = QColor("#6B7280")
+    IDLE_WHITE = QColor("#E5E7EB")
+    COLORS: dict[str, tuple[QColor, QColor]] = {  # state -> (triangle, bars)
+        IDLE: (IDLE_WHITE, IDLE_WHITE),
+        PLAYING: (PLAY_GREEN, NEUTRAL),
+        PAUSED: (NEUTRAL, PAUSE_AMBER),
+    }
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("", parent)
+        self._state = self.IDLE
+        self.setAccessibleName("Play / Pause")
+        self.setMinimumWidth(56)
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @property
+    def paused(self) -> bool:
+        return self._state == self.PAUSED
+
+    def set_state(self, state: str) -> None:
+        if state not in self.COLORS:
+            raise ValueError(state)
+        if state != self._state:
+            self._state = state
+            self.setAccessibleName("Resume" if state == self.PAUSED else "Play / Pause")
+            self.update()
+
+    def glyph_colors(self) -> tuple[QColor, QColor]:
+        """(triangle colour, bar colour) for the current state."""
+        if not self.isEnabled():
+            muted = QColor(styles.TEXT_MUTED)
+            return muted, muted
+        tri, bars = self.COLORS[self._state]
+        return QColor(tri), QColor(bars)
+
+    @staticmethod
+    def glyph_geometry(w: float, h: float) -> tuple[list[tuple[float, float]], list[tuple[float, float, float, float]]]:
+        """(triangle points, two bar rects) centred in a ``w`` x ``h`` box (logical px)."""
+        gh = max(8.0, min(h * 0.5, w * 0.34, 24.0))  # shared glyph height
+        tri_w = gh * 0.84
+        gap = max(2.0, gh * 0.18)  # tight: triangle sits right against the bars
+        bar_w = max(2.5, gh * 0.27)
+        bar_gap = max(2.0, gh * 0.2)
+        total = tri_w + gap + bar_w * 2 + bar_gap
+        x0 = (w - total) / 2.0
+        y0 = (h - gh) / 2.0
+        tri = [(x0, y0), (x0 + tri_w, y0 + gh / 2.0), (x0, y0 + gh)]
+        bx = x0 + tri_w + gap
+        bars = [(bx, y0, bar_w, gh), (bx + bar_w + bar_gap, y0, bar_w, gh)]
+        return tri, bars
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)  # frame / hover / pressed state from the style sheet
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        tri_color, bar_color = self.glyph_colors()
+        tri, bars = self.glyph_geometry(self.width(), self.height())
+        if self.isDown():  # a pixel of travel, like a hardware key
+            tri = [(x, y + 1) for x, y in tri]
+            bars = [(x, y + 1, bw, bh) for x, y, bw, bh in bars]
+        path = QPainterPath()
+        path.moveTo(*tri[0])
+        path.lineTo(*tri[1])
+        path.lineTo(*tri[2])
+        path.closeSubpath()
+        p.fillPath(path, tri_color)
+        for x, y, bw, bh in bars:
+            p.fillRect(QRectF(x, y, bw, bh), bar_color)
+        p.end()
+
+
+class ElidedLabel(QLabel):
+    """Single-line label that elides with "…" to fit its width; the full text is the tooltip."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(0)
+        self.set_full_text(text)
+
+    def full_text(self) -> str:
+        return self._full
+
+    def set_full_text(self, text: str) -> None:
+        if text != self._full:
+            self._full = text
+            self._refit()
+
+    def _refit(self) -> None:
+        shown = self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, max(0, self.width()))
+        if shown != self.text():
+            self.setText(shown)
+        tip = self._full if shown != self._full else ""
+        if self.toolTip() != tip:
+            self.setToolTip(tip)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._refit()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._refit()  # the style sheet sets this label's font after construction
+
+
+def standby_text(number: int | None, name: str | None, has_cues: bool) -> str:
+    """Compact standby line: "NEXT: 4. Walk-in", "NEXT: End of List" or "STANDBY: Ready"."""
+    if not has_cues:
+        return "STANDBY: Ready"
+    if number is None:
+        return "NEXT: End of List"
+    return f"NEXT: {number}. {name or ''}".rstrip()
+
+
+# --------------------------------------------------------------------------- #
+# Oversized timecode readout
+# --------------------------------------------------------------------------- #
+class TimecodeLabel(QLabel):
+    """A QLabel whose monospace text is painted as large as its box allows.
+
+    The colour still comes from the style sheet (warn / critical properties), but
+    the size follows the column width, so the centre column can shrink on a laptop
+    without the readouts forcing it wide or being clipped.
+    """
+
+    MAX_PX = 44
+    MIN_PX = 12
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._font = styles.mono_font(24)
+        self._fit_key: tuple | None = None
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(self.MAX_PX + 6)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(80, self.MAX_PX + 6)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(260, self.MAX_PX + 6)
+
+    def _fitted_font(self) -> QFont:
+        rect = self.contentsRect()
+        chars = max(11, len(self.text()))  # width of "HH:MM:SS:FF" at least: no size jumps
+        key = (rect.width(), rect.height(), chars)
+        if key != self._fit_key:
+            font = QFont(self._font)
+            font.setPixelSize(100)
+            per_char = QFontMetrics(font).horizontalAdvance("0" * chars) / 100.0
+            px = int(min(self.MAX_PX, rect.height(), (rect.width() - 2) / max(1.0, per_char)))
+            font.setPixelSize(max(self.MIN_PX, px))
+            self._font_fit, self._fit_key = font, key
+        return self._font_fit
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setFont(self._fitted_font())
+        p.setPen(self.palette().color(QPalette.ColorRole.WindowText))
+        p.drawText(self.contentsRect(), int(self.alignment()), self.text())
+        p.end()
+
+
+# --------------------------------------------------------------------------- #
+# Hero preview stage
+# --------------------------------------------------------------------------- #
+class PreviewStage(QWidget):
+    """Dark matte with a faint checkerboard behind the program monitor, plus a badge.
+
+    The checkerboard tile is painted once and reused; the monitor itself is a QLabel
+    fed by the (rate-limited, idle-free) preview grab.
+    """
+
+    TILE = 12
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMinimumSize(QSize(320, 180))
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        tile = QPixmap(self.TILE * 2, self.TILE * 2)
+        tile.fill(QColor("#101215"))
+        tp = QPainter(tile)
+        tp.fillRect(0, 0, self.TILE, self.TILE, QColor("#16191d"))
+        tp.fillRect(self.TILE, self.TILE, self.TILE, self.TILE, QColor("#16191d"))
+        tp.end()
+        self._tile = tile
+        self.screen = QLabel(self)
+        self.screen.setObjectName("previewScreen")
+        self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.screen.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.badge = QLabel(self)
+        self.badge.setObjectName("hwBadge")
+        self.badge.hide()
+
+    def set_badge(self, text: str) -> None:
+        if not text:
+            self.badge.hide()
+            return
+        if self.badge.text() != text:
+            self.badge.setText(text)
+            self.badge.adjustSize()
+            self._place_badge()
+        self.badge.show()
+
+    def _place_badge(self) -> None:
+        self.badge.move(self.width() - self.badge.width() - 8, self.height() - self.badge.height() - 8)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        self.screen.setGeometry(self.rect())
+        self._place_badge()
+        super().resizeEvent(event)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.drawTiledPixmap(self.rect(), self._tile)
+        p.setPen(QColor(styles.BORDER))
+        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        p.end()
+
+
+# --------------------------------------------------------------------------- #
 # Main window
 # --------------------------------------------------------------------------- #
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(__app_name__)
+        self.setWindowIcon(app_icon())
         self.resize(1520, 940)
         self.setMinimumSize(1100, 700)
 
@@ -850,6 +1180,7 @@ class MainWindow(QMainWindow):
         self._scrubbing = False
         self._scrub_duration: float | None = None
         self._last_seek = 0.0
+        self._last_load = 0.0
         self._last_preview = 0.0
         self._preview_idle_done = False
         self._last_status = PlaybackStatus()
@@ -871,6 +1202,11 @@ class MainWindow(QMainWindow):
         self.outputs: dict[str, OutputWindow] = {}  # output id -> window (created per show)
         self._preview_id = self.show_doc.main_output.id
         self.thumbs = ThumbnailManager(self)
+        self.waveforms = WaveformManager(self)  # one low-priority worker; idle until a cue is shown
+        self.waveforms.peaksReady.connect(self._on_peaks_ready)
+        self._timeline_key: tuple | None = None
+        self._wave_gen = 0
+        self._tc_fps: float | None = None
 
         self._build_actions()
         self._build_menus()
@@ -891,6 +1227,12 @@ class MainWindow(QMainWindow):
         self._info_timer = QTimer(self)
         self._info_timer.setInterval(500)
         self._info_timer.timeout.connect(self._update_media_info)
+        self._badge_timer = QTimer(self)  # fps / hwdec badge on the hero preview: 1 Hz, only while on air
+        self._badge_timer.setInterval(1000)
+        self._badge_timer.timeout.connect(self._update_hw_badge)
+        self._badge_timer.start()
+        if self.media_section.expanded:
+            self._on_media_section_toggled(True)
 
         app = QGuiApplication.instance()
         app.screenAdded.connect(self._rebuild_output_selector)
@@ -1018,38 +1360,19 @@ class MainWindow(QMainWindow):
         central = QWidget()
         central.setObjectName("centralWidget")
         root = QVBoxLayout(central)
-        root.setContentsMargins(10, 8, 10, 10)
-        root.setSpacing(8)
+        root.setContentsMargins(8, 6, 8, 6)
+        root.setSpacing(6)
         self.setCentralWidget(central)
 
         self.banner = self._build_banner()
         root.addWidget(self.banner)
         self.banner.setVisible(not self.engine.available)
 
-        toolbar = QHBoxLayout()
-        title = QLabel("CUE LIST")
-        title.setObjectName("sectionTitle")
-        toolbar.addWidget(title)
-        toolbar.addSpacing(12)
-        for text, act in (("＋ Media…", self.act_add_media), ("＋ Blackout", self.act_add_blackout),
-                          ("＋ Pause", self.act_add_pause), ("＋ Separator", self.act_add_separator),
-                          ("Remove", self.act_remove)):
-            btn = QPushButton(text)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.clicked.connect(act.trigger)
-            toolbar.addWidget(btn)
-        toolbar.addStretch(1)
-        self.web_btn = QPushButton("🌐 Web")
-        self.web_btn.setCheckable(True)
-        self.web_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.web_btn.setToolTip("Browser countdown / playlist views and REST API on the local network (Ctrl+Shift+W)")
-        self.web_btn.clicked.connect(self.toggle_web_server)
-        toolbar.addWidget(self.web_btn)
-        toolbar.addSpacing(8)
-        self.drop_hint = QLabel("Drag & drop MP4 · MOV · ProRes · HAP · PNG/JPG · WAV/MP3")
-        self.drop_hint.setObjectName("muted")
-        toolbar.addWidget(self.drop_hint)
+        self.web_status = QLabel("")
+        self.web_status.setObjectName("muted")
+        self.statusBar().addPermanentWidget(self.web_status)
 
+        # ---- left: transport strip + group strip + cue cards ---------------- #
         self.table_model = CueTableModel(self.show_doc.cues, self.thumbs, self)
         self.table = CueTableView()
         self.table.setModel(self.table_model)
@@ -1059,57 +1382,101 @@ class MainWindow(QMainWindow):
         self.table.doubleClicked.connect(lambda idx: self._set_standby(idx.row()))
         self.table.customContextMenuRequested.connect(self._table_context_menu)
         self.table.selectionModel().selectionChanged.connect(self._on_selection_changed)
+        self.table.badgeClicked.connect(self._on_badge_clicked)
 
-        left = QWidget()
+        left = QFrame()
+        left.setObjectName("column")
         left_lay = QVBoxLayout(left)
-        left_lay.setContentsMargins(0, 0, 0, 0)
-        left_lay.addLayout(toolbar)
-        self.web_status = QLabel("")
-        self.web_status.setObjectName("muted")
-        self.statusBar().addPermanentWidget(self.web_status)
+        left_lay.setContentsMargins(6, 6, 6, 6)
+        left_lay.setSpacing(6)
+        left_lay.addWidget(self._build_transport())
         self.group_strip = GroupStrip()
         self.group_strip.stopRequested.connect(self.engine.stop_group)
         self.group_strip.filterChanged.connect(self.table.apply_group_filter)
         left_lay.addWidget(self.group_strip)
         left_lay.addWidget(self.table, 1)
+        self.drop_hint = QLabel("Drop MP4 · MOV · ProRes · HAP · PNG/JPG · WAV/MP3")
+        self.drop_hint.setObjectName("muted")
+        self.drop_hint.setWordWrap(True)
+        left_lay.addWidget(self.drop_hint)
+        self.key_hint = QLabel()
+        self.key_hint.setObjectName("muted")
+        self.key_hint.setWordWrap(True)
+        left_lay.addWidget(self.key_hint)
 
+        # ---- right: Media Info + inspector in collapsible sections ---------- #
         self.inspector = InspectorPanel(self.thumbs)
         self.inspector.cueEdited.connect(self._on_cue_edited)
         self.inspector.thumbnailRequested.connect(self._choose_thumbnail)
+        self.media_info = MediaInfoPanel()
+        self.media_section = CollapsibleSection("Media Info", self.media_info, expanded=False)
+        content = QWidget()
+        content_lay = QVBoxLayout(content)
+        content_lay.setContentsMargins(0, 0, 0, 0)
+        content_lay.setSpacing(0)
+        content_lay.addWidget(self.media_section)
+        content_lay.addWidget(self.inspector, 1)
         inspector_scroll = QScrollArea()
         inspector_scroll.setWidgetResizable(True)
         inspector_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        inspector_scroll.setWidget(self.inspector)
+        inspector_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        inspector_scroll.setWidget(content)
         self._inspector_scroll = inspector_scroll
         self.inspector.revealRequested.connect(self._reveal_inspector_rows)
         self.inspector.scrollToTopRequested.connect(lambda: inspector_scroll.verticalScrollBar().setValue(0))
-        self.media_info = MediaInfoPanel()
-        info_scroll = QScrollArea()
-        info_scroll.setWidgetResizable(True)
-        info_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        info_scroll.setWidget(self.media_info)
-        self.tabs = QTabWidget()
-        self.tabs.addTab(inspector_scroll, "Cue Inspector")
-        self.tabs.addTab(info_scroll, "Media Info")
-        self.tabs.currentChanged.connect(self._on_tab_changed)
-        self._info_scroll = info_scroll
+        self._restore_sections()  # before connecting: restoring must not start timers mid-build
+        self.media_section.toggled.connect(self._on_media_section_toggled)
+        for section in (self.media_section, *self.inspector.sections.values()):
+            section.toggled.connect(self._save_sections)
+        right = QFrame()
+        right.setObjectName("column")
+        right_lay = QVBoxLayout(right)
+        right_lay.setContentsMargins(1, 1, 1, 1)
+        right_lay.setSpacing(0)
+        right_lay.addWidget(inspector_scroll)
 
-        right = QSplitter(Qt.Orientation.Vertical)
-        right.setChildrenCollapsible(False)
-        right.addWidget(self._build_preview_panel())
-        right.addWidget(self.tabs)
-        right.setStretchFactor(0, 1)
-        right.setStretchFactor(1, 1)
-        right.setSizes([440, 520])
-
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter = self.columns = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
         splitter.addWidget(left)
+        splitter.addWidget(self._build_preview_panel())
         splitter.addWidget(right)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
-        splitter.setSizes([900, 580])
+        for i, stretch in enumerate((28, 48, 24)):
+            splitter.setStretchFactor(i, stretch)
+        left.setMinimumWidth(330)
+        right.setMinimumWidth(300)
+        splitter.setSizes([425, 730, 365])
+        self._user_split = False
+        splitter.splitterMoved.connect(self._on_user_split)
         root.addWidget(splitter, 1)
-        root.addWidget(self._build_transport())
+
+    COLUMN_SHARES = (28, 48, 24)
+
+    def _on_user_split(self, *_args) -> None:
+        self._user_split = True
+
+    def _apply_column_shares(self) -> None:
+        """Split the real width ~28 / 48 / 24 (stretch factors alone only share growth)."""
+        total = sum(self.columns.sizes()) or self.columns.width()
+        if total > 0:
+            self.columns.setSizes([total * share // 100 for share in self.COLUMN_SHARES])
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # Keep ~28 / 48 / 24 until the operator drags a splitter handle themselves.
+        if not getattr(self, "_user_split", True):
+            QTimer.singleShot(0, self._apply_column_shares)  # after this layout pass
+
+    def _restore_sections(self) -> None:
+        state = load_json_setting(self.app_settings, KEY_SECTIONS)
+        sections = {"media": self.media_section, **self.inspector.sections}
+        if isinstance(state, dict):
+            for key, section in sections.items():
+                if isinstance(state.get(key), bool):
+                    section.set_expanded(state[key])
+
+    def _save_sections(self, *_args) -> None:
+        sections = {"media": self.media_section, **self.inspector.sections}
+        save_json_setting(self.app_settings, KEY_SECTIONS, {k: s.expanded for k, s in sections.items()})
 
     def _reveal_inspector_rows(self, top: QWidget, bottom: QWidget) -> None:
         """Scroll newly shown Play Count / Then / Goto rows fully into view."""
@@ -1146,98 +1513,117 @@ class MainWindow(QMainWindow):
 
     def _build_preview_panel(self) -> QWidget:
         panel = QFrame()
-        panel.setObjectName("panel")
-        grid = QGridLayout(panel)
-        grid.setContentsMargins(10, 10, 10, 10)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(6)
+        panel.setObjectName("column")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
 
-        hdr = QHBoxLayout()
-        t = QLabel("PROGRAM PREVIEW")
-        t.setObjectName("sectionTitle")
-        hdr.addWidget(t)
-        hdr.addStretch(1)
+        # Timecode bar: ELAPSED | output selector + Test Card | REMAINING
+        def readout(caption: str, name: str, align: Qt.AlignmentFlag) -> tuple[QFrame, QLabel]:
+            box = QFrame()
+            box.setObjectName("readout")
+            v = QVBoxLayout(box)
+            v.setContentsMargins(12, 4, 12, 6)
+            v.setSpacing(0)
+            cap = QLabel(caption)
+            cap.setObjectName("readoutCaption")
+            cap.setAlignment(align)
+            val = TimecodeLabel("00:00:00:00")
+            val.setObjectName(name)
+            val.setAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+            v.addWidget(cap)
+            v.addWidget(val)
+            return box, val
+
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        box_el, self.elapsed_label = readout("ELAPSED", "timecodeElapsed", Qt.AlignmentFlag.AlignLeft)
+        box_rem, self.remaining_label = readout("REMAINING", "timecodeRemaining", Qt.AlignmentFlag.AlignRight)
         self.preview_combo = QComboBox()
+        self.preview_combo.setMinimumContentsLength(6)
+        self.preview_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.preview_combo.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.preview_combo.setToolTip("Output shown in this confidence monitor")
         self.preview_combo.activated.connect(self._on_preview_combo)
-        hdr.addWidget(self.preview_combo)
-        hdr.addWidget(QLabel("on"))
         self.output_combo = QComboBox()
-        self.output_combo.setMinimumWidth(200)
+        self.output_combo.setMinimumContentsLength(6)
+        self.output_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.output_combo.setToolTip("Display the previewed output is sent to")
         self.output_combo.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.output_combo.activated.connect(self._on_output_combo)
-        hdr.addWidget(self.output_combo)
         self.card_btn = QPushButton("Test Card")
+        self.card_btn.setObjectName("transportToggle")
         self.card_btn.setCheckable(True)
         self.card_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.card_btn.setToolTip("Show the broadcast test card on every output (Ctrl+T)")
         self.card_btn.clicked.connect(self.toggle_test_card)
-        hdr.addWidget(self.card_btn)
         show_btn = QPushButton("Show")
+        show_btn.setObjectName("transportToggle")
         show_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         show_btn.setToolTip("Bring the output windows to the front")
         show_btn.clicked.connect(self._raise_output)
-        hdr.addWidget(show_btn)
         cfg_btn = QPushButton("Outputs…")
+        cfg_btn.setObjectName("transportToggle")
         cfg_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         cfg_btn.setToolTip("Configure outputs, playback groups and canvas mapping (Ctrl+Shift+O)")
         cfg_btn.clicked.connect(self.configure_outputs)
-        hdr.addWidget(cfg_btn)
-        grid.addLayout(hdr, 0, 0, 1, 2)
+        center = QVBoxLayout()
+        center.setSpacing(4)
+        row_a = QHBoxLayout()
+        row_a.setSpacing(4)
+        row_a.addWidget(self.preview_combo, 1)
+        row_a.addWidget(self.card_btn)
+        row_b = QHBoxLayout()
+        row_b.setSpacing(4)
+        on = QLabel("→")
+        on.setObjectName("muted")
+        row_b.addWidget(on)
+        row_b.addWidget(self.output_combo, 1)
+        row_b.addWidget(show_btn)
+        row_b.addWidget(cfg_btn)
+        center.addLayout(row_a)
+        center.addLayout(row_b)
+        bar.addWidget(box_el, 3)
+        bar.addLayout(center, 2)
+        bar.addWidget(box_rem, 3)
+        lay.addLayout(bar)
 
-        self.preview = QLabel()
-        self.preview.setObjectName("previewScreen")
-        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setMinimumSize(QSize(320, 180))
-        self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        # Now playing + state chip
+        now = QHBoxLayout()
+        self.now_label = QLabel("—")
+        self.now_label.setObjectName("nowPlaying")
+        self.now_label.setMinimumWidth(50)
+        self.now_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.state_label = QLabel("IDLE")
+        self.state_label.setObjectName("statusChip")
+        now.addWidget(self.now_label, 1)
+        now.addWidget(self.state_label)
+        lay.addLayout(now)
+
+        # Hero preview: dark matte / checkerboard stage with an fps / hwdec badge
+        self.stage = PreviewStage()
+        self.preview = self.stage.screen
         if not self.engine.available:
             self.preview.setText("NO VIDEO ENGINE\nlibmpv not found")
-        grid.addWidget(self.preview, 1, 0, 1, 2)
+        self.hw_badge = self.stage.badge
+        lay.addWidget(self.stage, 1)
 
-        def readout(caption: str, name: str) -> tuple[QWidget, QLabel]:
-            w = QWidget()
-            lay = QVBoxLayout(w)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.setSpacing(0)
-            cap = QLabel(caption)
-            cap.setObjectName("sectionTitle")
-            val = QLabel("00:00:00.00")
-            val.setObjectName(name)
-            val.setFont(styles.mono_font(30))
-            lay.addWidget(cap)
-            lay.addWidget(val)
-            return w, val
-
-        w_el, self.elapsed_label = readout("ELAPSED", "timecodeElapsed")
-        w_rem, self.remaining_label = readout("REMAINING", "timecodeRemaining")
-        grid.addWidget(w_el, 2, 0)
-        grid.addWidget(w_rem, 2, 1, alignment=Qt.AlignmentFlag.AlignRight)
+        # Timeline ruler + audio waveform scrubber
         self.scrub = ScrubBar()
+        self.scrub.setFixedHeight(78)
         self.scrub.seekRequested.connect(self._on_scrub)
         self.scrub.scrubbingChanged.connect(self._on_scrubbing_changed)
         self.scrub.dragMoved.connect(self._on_scrub_drag)
-        grid.addWidget(self.scrub, 3, 0, 1, 2)
-
-        self.now_label = QLabel("—")
-        self.now_label.setObjectName("nowPlaying")
-        self.state_label = QLabel("IDLE")
-        self.state_label.setObjectName("muted")
-        self.standby_label = QLabel("NEXT: —")
-        self.standby_label.setObjectName("standbyLabel")
-        grid.addWidget(self.now_label, 4, 0)
-        grid.addWidget(self.state_label, 4, 1, alignment=Qt.AlignmentFlag.AlignRight)
-        grid.addWidget(self.standby_label, 5, 0, 1, 2)
-        grid.setRowStretch(1, 1)
+        lay.addWidget(self.scrub)
         return panel
 
     def _build_transport(self) -> QWidget:
-        bar = QFrame()
-        bar.setObjectName("panel")
-        lay = QHBoxLayout(bar)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(8)
+        strip = QFrame()
+        strip.setObjectName("panel")
+        grid = QGridLayout(strip)
+        grid.setContentsMargins(6, 6, 6, 6)
+        grid.setHorizontalSpacing(5)
+        grid.setVerticalSpacing(5)
 
         def button(act: QAction, text: str, name: str = "transportButton") -> QPushButton:
             b = QPushButton(text)
@@ -1247,29 +1633,74 @@ class MainWindow(QMainWindow):
             b.clicked.connect(act.trigger)
             return b
 
-        self.btn_prev = button(self.act_prev, "◀◀  PREV")
         self.btn_go = button(self.act_go, "GO", "goButton")
-        self.btn_pause = button(self.act_play_pause, "▶ ❚❚  PLAY / PAUSE")
-        self.btn_stop = button(self.act_stop, "■  STOP")
-        self.btn_next = button(self.act_next, "NEXT  ▶▶")
-        self.btn_panic = button(self.act_panic, "PANIC / FADE TO BLACK", "panicButton")
-        lay.addWidget(self.btn_prev)
-        lay.addWidget(self.btn_go, 2)
-        lay.addWidget(self.btn_pause, 1)
-        lay.addWidget(self.btn_stop, 1)
-        lay.addWidget(self.btn_next)
-        lay.addSpacing(24)
-        lay.addWidget(self.btn_panic, 1)
-        hint = self.key_hint = QLabel()
-        hint.setObjectName("muted")
-        hint.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        outer = QWidget()
-        v = QVBoxLayout(outer)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(4)
-        v.addWidget(bar)
-        v.addWidget(hint)
-        return outer
+        self.btn_pause = PlayPauseButton()
+        self.btn_pause.setObjectName("transportButton")
+        self.btn_pause.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_pause.setToolTip(self.act_play_pause.toolTip())
+        self.btn_pause.clicked.connect(self.act_play_pause.trigger)
+        self.btn_stop = button(self.act_stop, "■ STOP")
+        self.btn_prev = button(self.act_prev, "◀◀ PREV")
+        self.btn_next = button(self.act_next, "NEXT ▶▶")
+        self.btn_panic = button(self.act_panic, "PANIC", "panicButton")
+        self.btn_panic.setToolTip(self.act_panic.toolTip() or "Panic: fade every output to black")
+        self.btn_loop = QPushButton("⟲ LOOP")
+        self.btn_follow = QPushButton("→ AUTO")
+        for b, tip in ((self.btn_loop, "Loop the selected (or standby) cue"),
+                       (self.btn_follow, "Auto-follow: the selected (or standby) cue continues to the next cue "
+                                         "when it ends")):
+            b.setObjectName("transportToggle")
+            b.setCheckable(True)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setToolTip(tip)
+        self.btn_loop.clicked.connect(lambda: self._toggle_follow(FollowAction.LOOP))
+        self.btn_follow.clicked.connect(lambda: self._toggle_follow(FollowAction.AUTO_CONTINUE))
+        grid.addWidget(self.btn_go, 0, 0, 2, 2)
+        grid.addWidget(self.btn_pause, 0, 2)
+        grid.addWidget(self.btn_stop, 0, 3)
+        grid.addWidget(self.btn_prev, 1, 2)
+        grid.addWidget(self.btn_next, 1, 3)
+        for c in range(4):
+            grid.setColumnStretch(c, 1)
+
+        status = QHBoxLayout()
+        status.setSpacing(5)
+        self.standby_label = ElidedLabel(standby_text(None, None, False))
+        self.standby_label.setObjectName("standbyLabel")
+        self.jump_edit = QLineEdit()
+        self.jump_edit.setPlaceholderText("Jump #")
+        self.jump_edit.setFixedWidth(64)
+        self.jump_edit.setToolTip("Type a cue number and press Enter to put it on standby")
+        self.jump_edit.returnPressed.connect(self._jump_to_number)
+        status.addWidget(self.standby_label, 1)
+        status.addWidget(self.jump_edit)
+        status.addWidget(self.btn_loop)
+        status.addWidget(self.btn_follow)
+        status.addWidget(self.btn_panic)
+        grid.addLayout(status, 2, 0, 1, 4)
+
+        adds = QHBoxLayout()
+        adds.setSpacing(4)
+        for text, act in (("＋Media", self.act_add_media), ("＋Separator", self.act_add_separator),
+                          ("＋Black", self.act_add_blackout), ("＋Pause", self.act_add_pause),
+                          ("Remove", self.act_remove)):
+            btn = QPushButton(text)
+            btn.setObjectName("addButton")
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setToolTip(act.toolTip() or act.text().split("\t")[0])
+            btn.clicked.connect(act.trigger)
+            adds.addWidget(btn)
+        self.web_btn = QPushButton("🌐 Web")
+        self.web_btn.setObjectName("addButton")
+        self.web_btn.setCheckable(True)
+        self.web_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.web_btn.setToolTip("Browser countdown / playlist views and REST API on the local network (Ctrl+Shift+W)")
+        self.web_btn.clicked.connect(self.toggle_web_server)
+        adds.addWidget(self.web_btn)
+        grid.addLayout(adds, 3, 0, 1, 4)
+        return strip
 
     # ============================================================ engine glue
     def _connect_engine(self) -> None:
@@ -1298,17 +1729,18 @@ class MainWindow(QMainWindow):
         self.countdown.feed(st)  # no-op unless enabled
         if self.web is not None:
             self.web.notify_state()  # coalesced; free when no browser is connected
+        self._sync_timeline(self.engine.current_cue if st.active else self._selected_cue())
         if st.active:
             if self.scrub.dragging and st.duration:  # follow the hand, not the decoder
                 el = self.scrub.display_fraction * st.duration
-                self._set_text(self.elapsed_label, format_timecode(el))
-                self._set_text(self.remaining_label, "-" + format_timecode(st.duration - el))
+                self._set_text(self.elapsed_label, self._tc(el))
+                self._set_text(self.remaining_label, "-" + self._tc(st.duration - el))
             else:
-                self._set_text(self.elapsed_label, format_timecode(st.elapsed or 0.0))
+                self._set_text(self.elapsed_label, self._tc(st.elapsed or 0.0))
                 if st.remaining is None:
-                    self._set_text(self.remaining_label, "∞" if not st.loading else "--:--:--.--")
+                    self._set_text(self.remaining_label, "∞" if not st.loading else "--:--:--:--")
                 else:
-                    self._set_text(self.remaining_label, "-" + format_timecode(st.remaining))
+                    self._set_text(self.remaining_label, "-" + self._tc(st.remaining))
                 self.scrub.set_progress(st.progress)
             self.scrub.set_seekable(st.seekable)
             label = f"{st.cue_type.label.upper()}: {st.cue_name}" if st.cue_type else st.cue_name
@@ -1329,11 +1761,19 @@ class MainWindow(QMainWindow):
             self._set_text(self.now_label, "—")
             state = "IDLE"
         self._set_text(self.state_label, state)
-        self._set_text(self.btn_pause, "▶  RESUME" if st.paused else "▶ ❚❚  PLAY / PAUSE")
+        chip = ("live" if st.active and not st.paused and not st.loading else
+                "paused" if st.paused else "loading" if st.loading else "")
+        if self.state_label.property("state") != chip:
+            self.state_label.setProperty("state", chip)
+            self.state_label.style().unpolish(self.state_label)
+            self.state_label.style().polish(self.state_label)
+        self.btn_pause.set_state(PlayPauseButton.PAUSED if st.active and st.paused else
+                                 PlayPauseButton.PLAYING if st.active else PlayPauseButton.IDLE)
 
         rem_state = ""
         if st.active and st.remaining is not None and not st.looping:
-            rem_state = "critical" if st.remaining <= 5 else ("warn" if st.remaining <= 10 else "")
+            rem_state = ("critical" if st.remaining < REMAINING_CRITICAL_S
+                         else "warn" if st.remaining < REMAINING_WARN_S else "")
         if rem_state != self._remaining_state:
             self._remaining_state = rem_state
             self.remaining_label.setProperty("warn", rem_state == "warn")
@@ -1349,11 +1789,11 @@ class MainWindow(QMainWindow):
         if self.scrub.dragging:
             frac = self.scrub.display_fraction
         if dur:
-            self._set_text(self.elapsed_label, format_timecode(frac * dur))
-            self._set_text(self.remaining_label, "-" + format_timecode((1 - frac) * dur))
+            self._set_text(self.elapsed_label, self._tc(frac * dur))
+            self._set_text(self.remaining_label, "-" + self._tc((1 - frac) * dur))
         else:
-            self._set_text(self.elapsed_label, format_timecode(0.0))
-            self._set_text(self.remaining_label, format_timecode(0.0))
+            self._set_text(self.elapsed_label, self._tc(0.0))
+            self._set_text(self.remaining_label, self._tc(0.0))
         self.scrub.set_seekable(bool(dur) and self.engine.available)
         self.scrub.set_progress(frac)
 
@@ -1393,8 +1833,13 @@ class MainWindow(QMainWindow):
         if not dur:
             return
         el = fraction * dur
-        self._set_text(self.elapsed_label, format_timecode(el))
-        self._set_text(self.remaining_label, "-" + format_timecode(max(0.0, dur - el)))
+        # Flush the readouts on their own: left dirty, they would be folded into the
+        # scrubber's next synchronous repaint as one tall region spanning the column.
+        for label, text in ((self.elapsed_label, self._tc(el)),
+                            (self.remaining_label, "-" + self._tc(max(0.0, dur - el)))):
+            if label.text() != text:
+                label.setText(text)
+                label.repaint()
 
     def _on_cue_state_changed(self, cue_id: str) -> None:
         self._web_cues_changed()
@@ -1432,24 +1877,175 @@ class MainWindow(QMainWindow):
                     return
         self._last_preview = now
         target = self.preview.contentsRect().size()
+        if target.width() <= 0 or target.height() <= 0:
+            return
+        # Read back at most PREVIEW_MAX_PIXELS: the hero monitor is large, and on a
+        # high-DPI laptop a native-resolution readback costs ~5x more GPU->CPU time.
         dpr = self.preview.devicePixelRatioF()
-        img: QImage = self.preview_output.compositor.grab_preview(QSize(int(target.width() * dpr), int(target.height() * dpr)))
+        scale = min(dpr, (PREVIEW_MAX_PIXELS / max(1, target.width() * target.height())) ** 0.5)
+        want = QSize(max(1, int(target.width() * scale)), max(1, int(target.height() * scale)))
+        img: QImage = self.preview_output.compositor.grab_preview(want)
         if img.isNull():
             return
-        if img.width() > target.width() * dpr + 1 or img.height() > target.height() * dpr + 1:
-            img = img.scaled(target * dpr, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
+        if img.width() > want.width() + 1 or img.height() > want.height() + 1:
+            img = img.scaled(want, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
         pix = QPixmap.fromImage(img)
-        pix.setDevicePixelRatio(dpr)
+        pix.setDevicePixelRatio(scale)  # drawn at the label's logical size
         self.preview.setPixmap(pix)
 
-    def _on_tab_changed(self, index: int) -> None:
-        if self.tabs.widget(index) is self._info_scroll:
+    def _on_media_section_toggled(self, expanded: bool) -> None:
+        """Live media info polls only while its section is open."""
+        if expanded:
             self._update_media_info()
             self._info_timer.start()
         else:
             self._info_timer.stop()
 
+    # ------------------------------------------------------- timeline / readouts
+    def _tc(self, seconds: float | None) -> str:
+        return format_tc_frames(seconds, self._tc_fps)
+
+    def _sync_timeline(self, cue: Cue | None) -> None:
+        """Point the waveform scrubber at ``cue``: ruler length, trim window and peaks.
+
+        Cheap to call at the 30 Hz status rate: work happens only when the cue, its
+        trim or its peaks change.
+        """
+        timed = cue is not None and cue.cue_type.is_timed
+        key = None if cue is None else (cue.id, cue.media_path, cue.media.duration, cue.trim.in_point,
+                                        cue.trim.out_point, self._wave_gen)
+        if key == self._timeline_key:
+            return
+        self._timeline_key = key
+        self._tc_fps = cue.media.fps if cue is not None and cue.media.fps else None
+        if not timed:
+            self.scrub.set_timeline(None, peaks=[])
+            return
+        loading = self._last_status.active and self._last_status.loading
+        # Never blocks: None while the worker computes them. A cue that is still loading
+        # gets no new decode yet, so ffmpeg never competes with the deck's first frames.
+        peaks = self.waveforms.peaks(cue, start=not loading)
+        if peaks is None and loading:
+            self._timeline_key = None  # ask again on the next status tick
+        self.scrub.set_timeline(cue.media.duration, cue.trim.in_point, cue.trim.out_point, peaks)
+
+    def _on_peaks_ready(self, _path: str) -> None:
+        self._wave_gen += 1
+        self._timeline_key = None
+        self._sync_timeline(self.engine.current_cue if self._last_status.active else self._selected_cue())
+
+    def _seeking(self) -> bool:
+        """Is mpv's core busy (scrubbing, a fresh seek, or a deck loading / just loaded)?
+
+        live_stats() is ~10 synchronous property reads: while the core is busy each one
+        waits for it, stalling the UI and delaying the next GO. Pollers skip those moments.
+        """
+        now = time.monotonic()
+        if self._last_status.loading:
+            self._last_load = now
+        return self._scrubbing or now - self._last_seek < 0.6 or now - self._last_load < 1.0
+
+    def _update_hw_badge(self) -> None:
+        if self._seeking():
+            return  # keep the last badge; mpv's core is busy with the seek
+        cue = self.engine.current_cue if self._last_status.active else None
+        stats = self.engine.live_stats(cue.id) if cue is not None and self.isVisible() else None
+        if not stats:
+            self.stage.set_badge("")
+            return
+        bits = []
+        if cue.media.height:
+            bits.append(f"{cue.media.height}p")
+        fps = stats.get("fps")
+        if isinstance(fps, (int, float)) and fps > 0:
+            bits.append(f"{fps:.2f} fps")
+        hw = stats.get("hwdec") or ""
+        bits.append(f"HW {hw}" if hw and hw != "no" else "SW decode")
+        drops = (stats.get("drops") or 0) + (stats.get("decoder_drops") or 0)
+        if drops:
+            bits.append(f"⚠ {drops} dropped")
+        self.stage.set_badge("  ·  ".join(bits))
+
+    # ------------------------------------------------- loop / auto / badges / jump
+    def _toggle_target(self) -> Cue | None:
+        cue = self._selected_cue()
+        if cue is None or not cue.is_playable:
+            cue = self.show_doc.cues.standby_cue
+        return cue
+
+    def _toggle_follow(self, action: FollowAction) -> None:
+        cue = self._toggle_target()
+        if cue is None or (action is FollowAction.LOOP and not cue.cue_type.is_timed):
+            self._sync_cue_toggles()
+            return
+        cue.follow_action = FollowAction.STOP if cue.follow_action is action else action
+        if action is FollowAction.LOOP and cue.follow_action is FollowAction.LOOP:
+            cue.loop_count = None
+        self._after_quick_edit(cue)
+
+    def _on_badge_clicked(self, row: int, key: str) -> None:
+        cue = self.table_model.cue_at(row)
+        if cue is None:
+            return
+        if key == "loop":
+            if not cue.cue_type.is_timed:
+                return
+            if cue.follow_action is FollowAction.LOOP:
+                cue.follow_action = FollowAction.STOP
+            else:
+                cue.follow_action = FollowAction.LOOP
+                cue.loop_count = None
+        elif key == "audio":
+            mode, _tracks = cue.audio_plan()
+            if cue.audio_tracks:
+                mute = mode != "none"
+                for t in cue.audio_tracks:
+                    t.muted = mute
+                if not mute and cue.volume <= 0:
+                    cue.volume = 1.0
+            else:
+                cue.volume = 1.0 if cue.volume <= 0 else 0.0
+        elif key == "subs":
+            cue.subtitles_enabled = not cue.subtitles_enabled
+        else:
+            return
+        self._after_quick_edit(cue)
+
+    def _after_quick_edit(self, cue: Cue) -> None:
+        """A card badge / transport toggle changed ``cue``: refresh everything that shows it."""
+        if self.inspector.cue is cue:
+            self.inspector.set_cue(cue, self.show_doc.cues)
+        self._on_cue_edited(cue.id)  # live cues pick the change up on the next engine tick
+
+    def _sync_cue_toggles(self) -> None:
+        cue = self._toggle_target()
+        timed = cue is not None and cue.cue_type.is_timed
+        self.btn_loop.setEnabled(timed)
+        self.btn_follow.setEnabled(cue is not None)
+        for btn, action in ((self.btn_loop, FollowAction.LOOP), (self.btn_follow, FollowAction.AUTO_CONTINUE)):
+            on = cue is not None and cue.follow_action is action
+            if btn.isChecked() != on:
+                btn.setChecked(on)
+
+    def _jump_to_number(self) -> None:
+        text = self.jump_edit.text().strip().lstrip("#")
+        self.jump_edit.clear()
+        self.jump_edit.clearFocus()  # hand the keyboard back to the transport keys
+        try:
+            number = int(text)
+        except ValueError:
+            return
+        cues = self.show_doc.cues
+        row = next((i for i, c in enumerate(cues) if cues.number_of(c.id) == number), -1)
+        if row < 0:
+            self.statusBar().showMessage(f"No cue #{number}.", 3000)
+            return
+        self._set_standby(row)
+        self.table.select_rows([row])
+
     def _update_media_info(self) -> None:
+        if self._seeking():
+            return  # live stats are mpv property reads: skip them while scrubbing
         current = self.engine.current_cue
         cue = current if current is not None else self._selected_cue()
         rows = self.table.selected_rows()
@@ -1493,6 +2089,7 @@ class MainWindow(QMainWindow):
     def _fire(self, cue: Cue) -> None:
         if not cue.is_playable:
             return
+        self._last_load = time.monotonic()  # pollers keep off mpv while the deck loads
         cues = self.show_doc.cues
         start = self._armed[1] if self._armed and self._armed[0] == cue.id else 0.0
         chain = cues.linked_chain(cue)
@@ -1534,11 +2131,13 @@ class MainWindow(QMainWindow):
         cues = self.show_doc.cues
         cue = cues.standby_cue
         idx = cues.standby_index
-        self._set_text(self.standby_label, f"NEXT: {cues.number_of(cue.id)}. {cue.name}" if cue else "NEXT: — (end of list)")
+        self.standby_label.set_full_text(
+            standby_text(cues.number_of(cue.id) if cue else None, cue.name if cue else None, len(cues) > 0))
         if idx >= 0:
             self.table.scrollTo(self.table_model.index(idx, 0))
         self.table.apply_group_filter(self.group_strip.filter.currentData())  # rows may have changed
         self._web_cues_changed()
+        self._sync_cue_toggles()
 
     # ============================================================== cue edits
     def _selected_insert_row(self) -> int:
@@ -1655,10 +2254,14 @@ class MainWindow(QMainWindow):
             self._on_status(self._last_status)
         if self._info_timer.isActive():
             self._update_media_info()
+        self._sync_cue_toggles()
 
     def _on_cue_edited(self, cue_id: str) -> None:
         self.table_model.refresh_all()  # names/numbers may appear in other rows' Goto labels
         self._mark_dirty()
+        self._sync_cue_toggles()
+        self._timeline_key = None  # trim may have changed: re-point the scrubber
+        self._on_status(self._last_status)
         cue = self.show_doc.cues.get(cue_id)
         if cue is not None and cue.cue_type is CueType.SEPARATOR:
             self._standby_changed()
@@ -2340,6 +2943,8 @@ class MainWindow(QMainWindow):
             win.compositor.set_sink(None)
         self._preview_timer.stop()
         self._info_timer.stop()
+        self._badge_timer.stop()
+        self.waveforms.shutdown()
         self.engine.hard_stop()
         for win in self.outputs.values():
             win.compositor.set_test_card(None)

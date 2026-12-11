@@ -7,6 +7,11 @@ interpolates locally so the clock ticks smoothly at low push rates.
 
 from __future__ import annotations
 
+from cueplayback.utils.app_icon import favicon_link
+
+# The qpb mark, inlined as an SVG data URI (no extra route, works offline).
+FAVICON_LINK = favicon_link()
+
 _BASE_CSS = """
 :root { color-scheme: dark; --bg:#0b0d10; --panel:#14181d; --text:#e8ecf1; --muted:#8a96a3;
         --accent:#22c55e; --amber:#f59e0b; --red:#ef4444; --line:#232a32; }
@@ -27,7 +32,7 @@ header a.cur, header a:hover { color:var(--text); }
 COUNTDOWN_HTML = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Countdown</title>
+<title>Countdown</title>""" + FAVICON_LINK + """
 <style>""" + _BASE_CSS + """
 main { height: calc(100% - 45px); display:flex; flex-direction:column; justify-content:center;
   padding: 2vh 4vw; gap: 2.2vh; }
@@ -109,7 +114,7 @@ connect();
 PLAYLIST_HTML = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Playlist</title>
+<title>Playlist</title>""" + FAVICON_LINK + """
 <style>""" + _BASE_CSS + """
 #now { padding: 10px 16px; font-size: clamp(16px, 2.4vw, 28px); border-bottom:1px solid var(--line);
   display:flex; justify-content:space-between; gap:16px; }
@@ -195,7 +200,7 @@ connect();
 
 INDEX_HTML = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CuePlayback</title><style>""" + _BASE_CSS + """
+<title>CuePlayback</title>""" + FAVICON_LINK + """<style>""" + _BASE_CSS + """
 main { padding: 24px; max-width: 760px; } a { color: var(--accent); } code { color: var(--text); }
 li { margin: 6px 0; color: var(--muted); }
 </style></head><body>

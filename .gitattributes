@@ -1,0 +1,6 @@
+# Generated icons and the artwork are compared byte-for-byte by tools/make_icons.py --check:
+# never let git convert their line endings.
+assets/icons/** -text
+*.ai binary
+*.icns binary
+*.ico binary

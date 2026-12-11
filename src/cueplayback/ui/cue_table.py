@@ -1,4 +1,11 @@
-"""Sequential cue list: table model + drag-and-drop view.
+"""Sequential cue list: table model + drag-and-drop view, drawn as compact cue cards.
+
+Each cue is one dense two-row card (``CueCardDelegate``): row 1 has the status bar on
+the left edge, the cue number badge, the playback-group pill and the bold cue name;
+row 2 has the 64x36 thumbnail, the Start (trim In) and TRT timecodes and small
+badges for Loop, Auto-Continue / Goto / Link, Transition, Audio / Mute and
+Subtitles. Loop, Mute and Subtitles badges are quick toggles (``badgeClicked``).
+The card's data comes from ``card_data()``, a pure function that is unit tested.
 
 * Drop media files (from Explorer / Finder) anywhere in the list to insert cues.
 * Drag rows to re-order them.
@@ -12,6 +19,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Callable
 
@@ -23,11 +31,26 @@ from PySide6.QtCore import (
     QMimeData,
     QModelIndex,
     QPoint,
+    QPointF,
+    QRect,
+    QRectF,
     QSize,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QBrush, QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QFont, QKeyEvent, QPainter
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QFont,
+    QFontMetrics,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -35,10 +58,20 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate,
     QStyleOptionViewItem,
     QTableView,
+    QToolTip,
     QWidget,
 )
 
-from cueplayback.core.cue_model import Cue, CueList, CueState, CueType, PlaybackGroup
+from cueplayback.core.cue_model import (
+    Cue,
+    CueList,
+    CueState,
+    CueType,
+    FollowAction,
+    PlaybackGroup,
+    TransitionType,
+    format_timecode,
+)
 from cueplayback.ui import styles
 from cueplayback.ui.thumbnails import SMALL_SIZE, ThumbnailManager
 
@@ -86,6 +119,112 @@ class Col(IntEnum):
 
 HEADERS = ["#", "Grp", "", "Name", "Type", "Duration", "In/Out Trim", "Transition (In | Out)", "Follow Action"]
 GROUP_ROLE = Qt.ItemDataRole.UserRole + 1  # (label, colour hex, tooltip) for the pill delegate
+CARD_ROLE = Qt.ItemDataRole.UserRole + 2  # CueCard for the card delegate
+CARD_HEIGHT = 64
+SEPARATOR_HEIGHT = 26
+TOGGLE_BADGES = ("loop", "audio", "subs")  # badges that toggle the cue when clicked
+
+_TRANSITION_ABBR = {
+    TransitionType.CUT: "CUT", TransitionType.CROSSFADE: "XF", TransitionType.FADE: "FTB",
+    TransitionType.WIPE_LEFT: "W◀", TransitionType.WIPE_RIGHT: "W▶", TransitionType.DIP_WHITE: "DTW",
+}
+
+
+@dataclass(frozen=True)
+class Badge:
+    key: str  # loop / follow / link / transition / audio / subs
+    text: str
+    active: bool
+    tip: str
+    alert: bool = False  # drawn in red (e.g. muted)
+
+
+@dataclass(frozen=True)
+class CueCard:
+    """Everything a cue card shows: a pure binding of a Cue, testable without painting."""
+
+    kind: str  # "cue" or "separator"
+    name: str
+    number: int | None = None
+    status: str = "idle"  # idle / standby / loading / live / paused
+    group_id: int = 1
+    group_color: str = "#22c55e"
+    group_label: str = "1"
+    color_tag: str | None = None
+    missing: bool = False
+    type_label: str = ""
+    glyph: str | None = None  # shown instead of a thumbnail for audio / blackout / pause
+    start: str = ""
+    trt: str = ""
+    badges: tuple[Badge, ...] = field(default_factory=tuple)
+
+    def badge(self, key: str) -> Badge | None:
+        return next((b for b in self.badges if b.key == key), None)
+
+
+def _badges(cue: Cue, cues: CueList | None) -> tuple[Badge, ...]:
+    out: list[Badge] = []
+    fa = cue.follow_action
+    if cue.cue_type.is_timed:
+        if fa is FollowAction.LOOP:
+            count = "∞" if cue.loop_count is None else f"×{cue.loop_count}"
+            out.append(Badge("loop", f"LOOP {count}", True, cue.follow_label(cues) + "  (click to turn off)"))
+        else:
+            out.append(Badge("loop", "LOOP", False, "Click to loop this cue"))
+    end = cue.end_action
+    if end is FollowAction.AUTO_CONTINUE:
+        out.append(Badge("follow", "AUTO →", True, "Auto-continue to the next cue"))
+    elif end is FollowAction.GOTO:
+        target = cues.get(cue.goto_target) if cues is not None and cue.goto_target else None
+        n = cues.number_of(target.id) if target is not None and cues is not None else None
+        out.append(Badge("follow", f"GOTO {n}" if n else "GOTO ?", True, cue.follow_label(cues)))
+    if cue.link_next:
+        out.append(Badge("link", "LINK", True, "Fires together with the next cue"))
+    t = cue.transition
+    if cue.is_playable and cue.cue_type is not CueType.AUDIO:
+        active = t.type is not TransitionType.CUT or t.out_type is not TransitionType.CUT
+        out.append(Badge("transition", f"{_TRANSITION_ABBR[t.type]}|{_TRANSITION_ABBR[t.out_type]}", active,
+                         f"Transition: {t.label()}"))
+    probed_silent = cue.media.has_video and not cue.media.has_audio and not cue.media.audio_tracks
+    if cue.cue_type is CueType.AUDIO or (cue.cue_type is CueType.VIDEO and not probed_silent):
+        mode, tracks = cue.audio_plan()
+        muted = mode == "none" or cue.volume <= 0
+        if muted:
+            out.append(Badge("audio", "MUTE", True, "Audio muted (click to unmute)", alert=True))
+        else:
+            label = f"♪{len(tracks)}" if mode == "mix" else "♪"
+            vol = f" · {cue.volume * 100:.0f} %" if cue.volume < 1 else ""
+            out.append(Badge("audio", label, True, f"Audio on{vol} (click to mute)"))
+    if cue.cue_type is CueType.VIDEO and (cue.media.subtitle_tracks or cue.subtitle_file):
+        out.append(Badge("subs", "CC", cue.subtitles_enabled,
+                         "Subtitles on (click to hide)" if cue.subtitles_enabled else "Subtitles off (click to show)"))
+    return tuple(out)
+
+
+def card_data(cue: Cue, *, number: int | None = None, standby: bool = False, cues: CueList | None = None,
+              group: PlaybackGroup | None = None, group_label: str | None = None) -> CueCard:
+    """Bind ``cue`` to the fields its card shows."""
+    if cue.cue_type is CueType.SEPARATOR:
+        return CueCard("separator", cue.name.upper(), color_tag=cue.color_tag)
+    if cue.state in (CueState.PLAYING, CueState.FADING_OUT):
+        status = "live"
+    elif cue.state is CueState.PAUSED:
+        status = "paused"
+    elif cue.state is CueState.LOADING:
+        status = "loading"
+    else:
+        status = "standby" if standby else "idle"
+    group = group or PlaybackGroup(cue.group)
+    timed = cue.cue_type.is_timed
+    start = format_timecode(cue.trim.in_point) if timed else "—"
+    trt = cue.duration_label()
+    speed = f" {cue.speed * 100:.0f}%" if cue.speed != 1.0 and timed else ""
+    glyph = None if cue.cue_type in (CueType.VIDEO, CueType.IMAGE) or cue.thumbnail_path else _TYPE_GLYPH.get(cue.cue_type)
+    return CueCard(
+        "cue", cue.name, number=number, status=status, group_id=group.id, group_color=group.color,
+        group_label=group_label or str(group.id), color_tag=cue.color_tag, missing=cue.media_missing,
+        type_label=cue.cue_type.label + speed, glyph=glyph, start=start, trt=trt, badges=_badges(cue, cues),
+    )
 
 _LIVE_BG = QColor("#12361f")
 _LOADING_BG = QColor("#16304d")
@@ -158,9 +297,21 @@ class CueTableModel(QAbstractTableModel):
 
     def _on_thumb(self, cue_id: str) -> None:
         row = self._cues.index_of(cue_id)
-        if row >= 0:
-            idx = self.index(row, Col.THUMB)
-            self.dataChanged.emit(idx, idx, [Qt.ItemDataRole.DecorationRole])
+        if row >= 0:  # the card (painted from column 0) and the classic Thumb cell
+            self.dataChanged.emit(self.index(row, 0), self.index(row, Col.THUMB),
+                                  [Qt.ItemDataRole.DecorationRole, CARD_ROLE])
+
+    def card(self, row: int) -> CueCard | None:
+        cue = self.cue_at(row)
+        if cue is None:
+            return None
+        group = self.group_lookup(cue.group) if self.group_lookup else PlaybackGroup(cue.group)
+        return card_data(cue, number=self._numbers.get(cue.id), standby=row == self._cues.standby_index,
+                         cues=self._cues, group=group, group_label=self.group_pill(cue)[0])
+
+    def thumbnail(self, row: int) -> QPixmap | None:
+        cue = self.cue_at(row)
+        return self._thumbs.small(cue) if cue is not None and self._thumbs is not None else None
 
     def insert_cues(self, row: int, cues: list[Cue]) -> list[int]:
         row = max(0, min(row, len(self._cues)))
@@ -225,6 +376,8 @@ class CueTableModel(QAbstractTableModel):
         if cue is None:
             return None
         col = index.column()
+        if role == CARD_ROLE:
+            return self.card(index.row())
         if cue.cue_type is CueType.SEPARATOR:
             return self._separator_data(cue, col, role)
         is_standby = index.row() == self._cues.standby_index
@@ -288,6 +441,11 @@ class CueTableModel(QAbstractTableModel):
             return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         elif role == Qt.ItemDataRole.ToolTipRole and col == Col.GROUP:
             return self.group_pill(cue)[2]
+        elif role == Qt.ItemDataRole.ToolTipRole and col == Col.NUM:  # the card's tooltip
+            tip = self.group_pill(cue)[2]
+            if cue.media_path:
+                tip = f"{'MISSING MEDIA: ' if cue.media_missing else ''}{cue.media_path}\n{cue.media.summary()}\n{tip}"
+            return f"{tip}\nFollow: {cue.follow_label(self._cues)}"
         elif role == Qt.ItemDataRole.ToolTipRole:
             if cue.media_path:
                 tip = cue.media_path
@@ -369,10 +527,181 @@ class GroupPillDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+_STATUS_BAR = {"live": QColor(styles.LIVE), "paused": QColor(styles.AMBER), "loading": QColor("#3b82f6"),
+               "standby": QColor(styles.STANDBY)}
+_STATUS_BG = {"live": QColor("#15331f"), "paused": QColor("#36290c"), "loading": QColor("#152a45"),
+              "standby": QColor("#2e2b10")}
+
+
+def card_layout(rect: QRect, card: CueCard, badge_font: QFont) -> dict:
+    """Geometry of one card (shared by painting and badge hit-testing)."""
+    r = QRect(rect).adjusted(4, 2, -4, -2)
+    x0 = r.left() + 9
+    row1 = QRect(x0, r.top() + 3, r.right() - x0 - 6, 18)
+    thumb = QRect(x0, row1.bottom() + 4, SMALL_SIZE.width(), SMALL_SIZE.height())
+    times = QRect(thumb.right() + 8, thumb.top(), 118, thumb.height())
+    fm = QFontMetrics(badge_font)
+    badges: list[tuple[Badge, QRect]] = []
+    bx, by = times.right() + 6, thumb.top() + 1
+    right = r.right() - 6
+    for badge in card.badges:
+        w = fm.horizontalAdvance(badge.text) + 10
+        if bx + w > right and bx > times.right() + 6:  # wrap onto the second badge line
+            bx, by = times.right() + 6, by + 18
+        if by + 16 > thumb.bottom() + 2 or bx + w > right:
+            break  # no room left: the inspector still shows everything
+        badges.append((badge, QRect(bx, by, w, 16)))
+        bx += w + 4
+    return {"card": r, "row1": row1, "thumb": thumb, "times": times, "badges": badges}
+
+
+class CueCardDelegate(QStyledItemDelegate):
+    """Paints a whole row (the span starting at column 0) as one dense cue card."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.name_font = QFont(styles.UI_FONT, 10)
+        self.name_font.setBold(True)
+        self.num_font = QFont(styles.UI_FONT, 9)
+        self.num_font.setBold(True)
+        self.small_font = QFont(styles.UI_FONT, 7)
+        self.small_font.setBold(True)
+        self.badge_font = QFont(styles.UI_FONT, 7)
+        self.badge_font.setBold(True)
+        self.mono_font = QFont(styles.MONO_FONT, 9)
+        self.mono_font.setStyleHint(QFont.StyleHint.Monospace)
+        self.sep_font = QFont(styles.UI_FONT, 8)
+        self.sep_font.setBold(True)
+        self.sep_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2)
+
+    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:  # noqa: N802
+        card = index.data(CARD_ROLE)
+        return QSize(300, SEPARATOR_HEIGHT if card is not None and card.kind == "separator" else CARD_HEIGHT)
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        card: CueCard | None = index.data(CARD_ROLE)
+        if card is None:
+            return
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if card.kind == "separator":
+            self._paint_separator(painter, option.rect, card, selected)
+        else:
+            model = index.model()
+            thumb = model.thumbnail(index.row()) if hasattr(model, "thumbnail") else None
+            self._paint_card(painter, option.rect, card, selected, thumb)
+        painter.restore()
+
+    def _paint_separator(self, p: QPainter, rect: QRect, card: CueCard, selected: bool) -> None:
+        r = QRectF(rect.adjusted(4, 3, -4, -3))
+        p.setPen(QColor(styles.ACCENT) if selected else Qt.PenStyle.NoPen)
+        p.setBrush(_SEPARATOR_BG)
+        p.drawRoundedRect(r, 4, 4)
+        p.setFont(self.sep_font)
+        fm = QFontMetrics(self.sep_font)
+        text = fm.elidedText(card.name, Qt.TextElideMode.ElideRight, int(r.width()) - 60)
+        tw = fm.horizontalAdvance(text)
+        cy = r.center().y()
+        color = QColor(card.color_tag) if card.color_tag else _SEPARATOR_FG
+        line = QColor(color)
+        line.setAlpha(110)
+        p.setPen(line)
+        p.drawLine(QPointF(r.left() + 10, cy), QPointF(r.center().x() - tw / 2 - 10, cy))
+        p.drawLine(QPointF(r.center().x() + tw / 2 + 10, cy), QPointF(r.right() - 10, cy))
+        p.setPen(color)
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
+
+    def _paint_card(self, p: QPainter, rect: QRect, card: CueCard, selected: bool, thumb: QPixmap | None) -> None:
+        lay = card_layout(rect, card, self.badge_font)
+        r: QRect = lay["card"]
+        p.setPen(QColor(styles.ACCENT) if selected else QColor(styles.BORDER))
+        p.setBrush(_STATUS_BG.get(card.status, QColor(styles.CARD)))
+        p.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)
+        if selected:
+            p.fillRect(r.adjusted(1, 1, -1, -1), QColor(59, 130, 246, 38))
+        bar = _STATUS_BAR.get(card.status) or (QColor(card.color_tag) if card.color_tag else None)
+        if bar is not None:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(bar)
+            p.drawRoundedRect(QRectF(r.left() + 1, r.top() + 1, 4, r.height() - 2), 2, 2)
+
+        # Row 1: number badge, group pill, name, type
+        row1: QRect = lay["row1"]
+        num = QRect(row1.left(), row1.top(), 30, row1.height())
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_STATUS_BAR.get(card.status, QColor(styles.INPUT)))
+        p.drawRoundedRect(QRectF(num), 4, 4)
+        p.setFont(self.num_font)
+        p.setPen(QColor("#0b0b0b") if card.status in _STATUS_BAR and card.status != "loading" else QColor(styles.TEXT))
+        p.drawText(num, Qt.AlignmentFlag.AlignCenter, str(card.number or ""))
+        gfm = QFontMetrics(self.small_font)
+        pill = QRect(num.right() + 5, row1.top() + 2, max(22, gfm.horizontalAdvance(card.group_label) + 12), 14)
+        gc = QColor(card.group_color)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(gc)
+        p.drawRoundedRect(QRectF(pill), 7, 7)
+        p.setFont(self.small_font)
+        p.setPen(QColor("#0b0b0b") if gc.lightnessF() > 0.55 else QColor("#ffffff"))
+        p.drawText(pill, Qt.AlignmentFlag.AlignCenter, card.group_label)
+        p.setFont(self.badge_font)
+        tfm = QFontMetrics(self.badge_font)
+        type_w = tfm.horizontalAdvance(card.type_label) + 4
+        type_rect = QRect(row1.right() - type_w, row1.top(), type_w, row1.height())
+        p.setPen(QColor(styles.TEXT_MUTED))
+        p.drawText(type_rect, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), card.type_label)
+        name_rect = QRect(pill.right() + 7, row1.top(), type_rect.left() - pill.right() - 12, row1.height())
+        p.setFont(self.name_font)
+        name = ("⚠ " + card.name) if card.missing else card.name
+        p.setPen(_MISSING_FG if card.missing else QColor(styles.TEXT))
+        p.drawText(name_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                   QFontMetrics(self.name_font).elidedText(name, Qt.TextElideMode.ElideRight, name_rect.width()))
+
+        # Row 2: thumbnail, Start / TRT, badges
+        tr: QRect = lay["thumb"]
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#000000"))
+        p.drawRoundedRect(QRectF(tr), 3, 3)
+        if thumb is not None and not thumb.isNull():
+            pw, ph = thumb.width() / thumb.devicePixelRatio(), thumb.height() / thumb.devicePixelRatio()
+            p.drawPixmap(QRect(int(tr.left() + (tr.width() - pw) / 2), int(tr.top() + (tr.height() - ph) / 2),
+                               int(pw), int(ph)), thumb)
+        elif card.glyph:
+            p.setPen(QColor(styles.TEXT_MUTED))
+            p.setFont(self.name_font)
+            p.drawText(tr, Qt.AlignmentFlag.AlignCenter, card.glyph)
+        times: QRect = lay["times"]
+        half = times.height() // 2
+        for i, (cap, val) in enumerate((("IN", card.start), ("TRT", card.trt))):
+            line = QRect(times.left(), times.top() + i * half, times.width(), half)
+            p.setFont(self.small_font)
+            p.setPen(QColor(styles.TEXT_MUTED))
+            p.drawText(QRect(line.left(), line.top(), 24, line.height()),
+                       int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), cap)
+            p.setFont(self.mono_font)
+            p.setPen(QColor(styles.TEXT) if i else QColor("#b9c0cb"))
+            p.drawText(QRect(line.left() + 26, line.top(), line.width() - 26, line.height()),
+                       int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), val)
+        p.setFont(self.badge_font)
+        for badge, br in lay["badges"]:
+            if badge.alert:
+                bg, fg, border = QColor("#5a1717"), QColor("#fca5a5"), QColor("#7f1d1d")
+            elif badge.active:
+                bg, fg, border = QColor("#1f3350"), QColor("#cfe0ff"), QColor("#2c4a75")
+            else:
+                bg, fg, border = QColor(0, 0, 0, 0), QColor("#6b7380"), QColor(styles.BORDER)
+            p.setPen(border)
+            p.setBrush(bg)
+            p.drawRoundedRect(QRectF(br).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3)
+            p.setPen(fg)
+            p.drawText(br, Qt.AlignmentFlag.AlignCenter, badge.text)
+
+
 class CueTableView(QTableView):
     filesDropped = Signal(list, int)  # local paths, insert row
     rowsMoved = Signal(list)  # new row indices of the moved cues
     deleteRequested = Signal()
+    badgeClicked = Signal(int, str)  # row, badge key (loop / audio / subs)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -386,30 +715,28 @@ class CueTableView(QTableView):
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.setDragDropOverwriteMode(False)
         self.setDropIndicatorShown(True)
-        self.setAlternatingRowColors(True)
+        self.setObjectName("cueCards")
+        self.setAlternatingRowColors(False)
         self.setShowGrid(False)
         self.setWordWrap(False)
         self.setIconSize(SMALL_SIZE)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.verticalHeader().setVisible(False)
-        self.verticalHeader().setDefaultSectionSize(SMALL_SIZE.height() + 6)
+        self.verticalHeader().setMinimumSectionSize(SEPARATOR_HEIGHT)
+        self.verticalHeader().setDefaultSectionSize(CARD_HEIGHT)
+        self.horizontalHeader().setVisible(False)  # cards: one full-width span per cue
         self.horizontalHeader().setHighlightSections(False)
         self.horizontalHeader().setStretchLastSection(False)
-        self._pill = GroupPillDelegate(self)
-        self.setItemDelegateForColumn(Col.GROUP, self._pill)
+        self.horizontalHeader().setMinimumSectionSize(0)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.cards = CueCardDelegate(self)
+        self.setItemDelegate(self.cards)
 
     def setModel(self, model) -> None:  # noqa: N802
         super().setModel(model)
         header = self.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(Col.NAME, QHeaderView.ResizeMode.Stretch)
-        widths = {Col.NUM: 52, Col.GROUP: 52, Col.THUMB: SMALL_SIZE.width() + 10, Col.TYPE: 92, Col.DURATION: 110,
-                  Col.TRIM: 200, Col.TRANSITION: 170, Col.FOLLOW: 150}
-        for col, width in widths.items():
-            self.setColumnWidth(col, width)
-        header.setSectionResizeMode(Col.THUMB, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(Col.GROUP, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)  # the span is the full width
         for sig in (model.modelReset, model.rowsInserted, model.rowsRemoved, model.layoutChanged):
             sig.connect(self._update_spans)
         self._update_spans()
@@ -420,10 +747,47 @@ class CueTableView(QTableView):
             return
         self.clearSpans()
         cols = model.columnCount()
+        vh = self.verticalHeader()
         for row in range(model.rowCount()):
             cue = model.cue_at(row)
-            if cue is not None and cue.cue_type is CueType.SEPARATOR:
-                self.setSpan(row, 0, 1, cols)
+            self.setSpan(row, 0, 1, cols)  # every row is one card spanning all columns
+            separator = cue is not None and cue.cue_type is CueType.SEPARATOR
+            height = SEPARATOR_HEIGHT if separator else CARD_HEIGHT
+            if vh.sectionSize(row) != height:
+                vh.resizeSection(row, height)
+
+    # ---- cue-card badges -------------------------------------------------- #
+    def badge_at(self, pos: QPoint) -> tuple[int, Badge] | None:
+        """The badge under viewport position ``pos`` as (row, badge), if any."""
+        index = self.indexAt(pos)
+        model = self.model()
+        if not index.isValid() or not isinstance(model, CueTableModel):
+            return None
+        card = model.card(index.row())
+        if card is None or card.kind != "cue":
+            return None
+        rect = self.visualRect(model.index(index.row(), 0))
+        for badge, br in card_layout(rect, card, self.cards.badge_font)["badges"]:
+            if br.contains(pos):
+                return index.row(), badge
+        return None
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and not event.modifiers():
+            hit = self.badge_at(event.position().toPoint())
+            if hit is not None and hit[1].key in TOGGLE_BADGES:
+                self.badgeClicked.emit(hit[0], hit[1].key)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def viewportEvent(self, event) -> bool:  # noqa: N802
+        if event.type() == event.Type.ToolTip:
+            hit = self.badge_at(event.pos())
+            if hit is not None:
+                QToolTip.showText(event.globalPos(), hit[1].tip, self.viewport())
+                return True
+        return super().viewportEvent(event)
 
     # ---- drag & drop ------------------------------------------------------ #
     # Two kinds of drag are accepted and never confused:

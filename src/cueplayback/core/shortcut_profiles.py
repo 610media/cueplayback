@@ -7,6 +7,7 @@ read-only; custom profiles are stored as JSON in ``QSettings``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Any
@@ -25,7 +26,24 @@ COMMANDS: dict[str, tuple[str, bool, bool]] = {
 }
 
 DEFAULT_PROFILE = "Default CuePlayback"
-MITTI_PROFILE = "Mitti Classic"
+BROADCAST_PROFILE = "Spacebar GO (Broadcast)"
+
+# Built-in profiles renamed since an earlier release: SHA-256 of the old name
+# (stripped, casefolded) -> current name. A saved "active profile" setting that
+# still holds an old name is migrated on startup, so nobody loses their choice.
+# Digests keep retired names out of the source.
+LEGACY_PROFILE_DIGESTS: dict[str, str] = {
+    "5e2ab09a8604298417efff8b8c0a4e149d6198c5f0fbb5364d8c6e5e3fbcf77c": BROADCAST_PROFILE,  # Phase 4 name
+}
+
+
+def name_digest(name: str) -> str:
+    return hashlib.sha256(str(name).strip().casefold().encode("utf-8")).hexdigest()
+
+
+def migrate_profile_name(name: str) -> str:
+    """The current name for name (unchanged unless it is a retired built-in name)."""
+    return LEGACY_PROFILE_DIGESTS.get(name_digest(name), name)
 
 BUILTIN_PROFILES: dict[str, dict[str, list[str]]] = {
     DEFAULT_PROFILE: {
@@ -36,9 +54,9 @@ BUILTIN_PROFILES: dict[str, dict[str, list[str]]] = {
         "previous_cue": ["PgUp"],
         "next_cue": ["PgDown"],
     },
-    # A Mitti-style layout: Space fires, arrows move the playhead. Modelled on
-    # common Mitti habits; duplicate it to adjust anything.
-    MITTI_PROFILE: {
+    # Broadcast-style layout: Space fires the standby cue, the arrow keys move the
+    # playhead, P pauses. Duplicate it to adjust anything.
+    BROADCAST_PROFILE: {
         "go": ["Space"],
         "play_pause": ["P"],
         "stop": ["Esc"],
@@ -132,8 +150,12 @@ class ShortcutProfiles:
                     self.custom[p.name] = p
         except (TypeError, ValueError):
             pass
-        active = str(self.settings.value(self.KEY_ACTIVE, DEFAULT_PROFILE) or DEFAULT_PROFILE)
+        stored = str(self.settings.value(self.KEY_ACTIVE, DEFAULT_PROFILE) or DEFAULT_PROFILE)
+        active = stored if stored in self.custom else migrate_profile_name(stored)
         self._active = active if active in self.names() else DEFAULT_PROFILE
+        if active != stored and self._active == active:
+            self.settings.setValue(self.KEY_ACTIVE, active)  # migrated: persist the new name
+            self.settings.sync()
 
     def names(self) -> list[str]:
         return list(BUILTIN_PROFILES) + sorted(self.custom, key=str.casefold)

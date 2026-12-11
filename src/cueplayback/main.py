@@ -94,6 +94,19 @@ def _configure_opengl() -> None:
     QSurfaceFormat.setDefaultFormat(fmt)
 
 
+def _set_windows_app_id() -> None:
+    """Give the process its own taskbar identity on Windows, so the taskbar shows the
+    CuePlayback icon (and groups its windows) rather than python.exe's when run from source."""
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        import ctypes  # noqa: PLC0415
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(f"{__org_domain__}.{__app_name__}")
+    except (AttributeError, OSError):
+        log.debug("Could not set the AppUserModelID", exc_info=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
     smoke_test = "--smoke-test" in argv
@@ -103,12 +116,16 @@ def main(argv: list[str] | None = None) -> int:
 
     _configure_logging()
     _configure_opengl()
+    _set_windows_app_id()
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(argv)
     app.setApplicationName(__app_name__)
     app.setApplicationVersion(__version__)
     app.setOrganizationName(__app_name__)
     app.setOrganizationDomain(__org_domain__)
+    from cueplayback.utils.app_icon import app_icon  # noqa: PLC0415
+
+    app.setWindowIcon(app_icon())  # title bars, taskbar / dock, every dialog
 
     guard = SingleInstanceGuard(app)
     if single and guard.forward_to_running(file_args):

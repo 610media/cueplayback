@@ -56,7 +56,7 @@ from cueplayback.core.show_serializer import (  # noqa: E402
 from cueplayback.core.show_state import build_cues, build_state  # noqa: E402
 from cueplayback.core.shortcut_profiles import (  # noqa: E402
     DEFAULT_PROFILE,
-    MITTI_PROFILE,
+    BROADCAST_PROFILE,
     ShortcutProfile,
     ShortcutProfiles,
 )
@@ -502,14 +502,29 @@ def test_default_profile_matches_phase2_keys(ini):
     assert p.command_for("Ctrl+Q") is None and p.conflicts() == []
 
 
-def test_switching_to_mitti_classic_and_persistence(ini):
+def test_switching_to_spacebar_go_broadcast_and_persistence(ini):
     profiles = ShortcutProfiles(ini)
-    profiles.set_active(MITTI_PROFILE)
+    profiles.set_active(BROADCAST_PROFILE)
     assert profiles.active.command_for("Space") == "go" and profiles.active.command_for("Down") == "next_cue"
     again = ShortcutProfiles(ini)  # e.g. next launch
-    assert again.active_name == MITTI_PROFILE and again.active.command_for("Space") == "go"
+    assert again.active_name == BROADCAST_PROFILE and again.active.command_for("Space") == "go"
     with pytest.raises(KeyError):
         again.set_active("No Such Profile")
+
+
+def test_retired_builtin_profile_name_migrates_on_startup(ini, monkeypatch):
+    from cueplayback.core import shortcut_profiles as sp
+
+    assert set(sp.LEGACY_PROFILE_DIGESTS.values()) == {BROADCAST_PROFILE}
+    monkeypatch.setitem(sp.LEGACY_PROFILE_DIGESTS, sp.name_digest("Old Layout"), BROADCAST_PROFILE)
+    ini.setValue(ShortcutProfiles.KEY_ACTIVE, "  old layout ")  # case / spacing as an old build saved it
+    profiles = ShortcutProfiles(ini)
+    assert profiles.active_name == BROADCAST_PROFILE and profiles.active.command_for("Space") == "go"
+    assert ini.value(ShortcutProfiles.KEY_ACTIVE) == BROADCAST_PROFILE  # persisted: migrates once
+    assert sp.migrate_profile_name("FOH Operator") == "FOH Operator"
+    ini.setValue(ShortcutProfiles.KEY_PROFILES, '[{"name": "Old Layout", "bindings": {"go": ["G"]}}]')
+    ini.setValue(ShortcutProfiles.KEY_ACTIVE, "Old Layout")  # a custom profile of that name wins
+    assert ShortcutProfiles(ini).active_name == "Old Layout"
 
 
 def test_custom_profiles_duplicate_edit_delete(ini):
@@ -517,20 +532,20 @@ def test_custom_profiles_duplicate_edit_delete(ini):
     with pytest.raises(ValueError):
         profiles.save_profile(ShortcutProfile(DEFAULT_PROFILE, {}))  # built-ins are read-only
     with pytest.raises(ValueError):
-        profiles.delete(MITTI_PROFILE)
+        profiles.delete(BROADCAST_PROFILE)
     custom = profiles.duplicate(DEFAULT_PROFILE, "FOH Operator")
     custom.bindings["go"] = ["G", "Return"]
     custom.bindings["play_pause"] = ["ctrl+p"]  # normalised to portable text
     profiles.save_profile(ShortcutProfile(custom.name, custom.bindings))
     profiles.set_active("FOH Operator")
     reloaded = ShortcutProfiles(ini)
-    assert reloaded.names() == [DEFAULT_PROFILE, MITTI_PROFILE, "FOH Operator"]
+    assert reloaded.names() == [DEFAULT_PROFILE, BROADCAST_PROFILE, "FOH Operator"]
     p = reloaded.active
     assert p.command_for("G") == "go" and p.command_for("Ctrl+P") == "play_pause" and p.command_for("Space") is None
     with pytest.raises(ValueError):
         reloaded.duplicate(DEFAULT_PROFILE, "FOH Operator")  # name taken
     reloaded.delete("FOH Operator")
-    assert reloaded.active_name == DEFAULT_PROFILE and ShortcutProfiles(ini).names()[-1] == MITTI_PROFILE
+    assert reloaded.active_name == DEFAULT_PROFILE and ShortcutProfiles(ini).names()[-1] == BROADCAST_PROFILE
 
 
 def test_conflicts_and_bad_keys():
@@ -825,8 +840,11 @@ def window(app, tmp_path, monkeypatch):
         return 0
 
     monkeypatch.setattr(show_control.ShowControlDialog, "exec", fake_exec)
+    from cueplayback.ui import main_window
+
+    ini = str(tmp_path / "app.ini")  # every QSettings the window opens (shortcuts, recent, web): never the user's
+    monkeypatch.setattr(main_window, "QSettings", lambda *_a, **_k: QSettings(ini, QSettings.Format.IniFormat))
     w = MainWindow()
-    w.app_settings = QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat)  # keep user settings clean
     w.opened = opened
     yield w
     w._stop_web()

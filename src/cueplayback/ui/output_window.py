@@ -367,6 +367,9 @@ class OutputWindow(QWidget):
     def __init__(self, engine: PlaybackEngine, hub: RenderHub, output_id: str = "main", name: str = "Main Output",
                  instance_name: str = "CuePlayback") -> None:
         super().__init__(None, Qt.WindowType.Window)
+        from cueplayback.utils.app_icon import app_icon  # noqa: PLC0415
+
+        self.setWindowIcon(app_icon())  # top-level, so it doesn't inherit the main window's
         self.output_id = output_id
         self.name = name
         self.instance_name = instance_name

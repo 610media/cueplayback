@@ -244,6 +244,26 @@ def format_timecode(seconds: float | None, *, signed: bool = False) -> str:
     return f"{sign}{h:02d}:{m:02d}:{s:02d}.{cs:02d}"
 
 
+def format_tc_frames(seconds: float | None, fps: float | None = None) -> str:
+    """Broadcast-style ``HH:MM:SS:FF`` at the media's nominal frame rate (25 when unknown).
+
+    Fractional NTSC rates use their nominal integer rate (29.97 -> 30, non-drop).
+    """
+    if seconds is None or not math.isfinite(seconds):
+        return "--:--:--:--"
+    rate = max(1, int(round(fps))) if fps and fps > 0 else 25
+    sign = "-" if seconds < 0 else ""
+    total = int(abs(seconds) * rate + 1e-6)
+    f = total % rate
+    total_s = total // rate
+    h, rem = divmod(total_s, 3600)
+    m, s = divmod(rem, 60)
+    return f"{sign}{h:02d}:{m:02d}:{s:02d}:{f:02d}"
+
+
+CUE_COLOR_TAGS = ("#ef4444", "#f59e0b", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#a855f7", "#ec4899")
+
+
 def parse_timecode(text: str) -> float:
     """Parse ``SS``, ``MM:SS`` or ``HH:MM:SS`` (each optionally with decimals)."""
     text = text.strip()
@@ -796,6 +816,8 @@ class Cue:
     subtitles_enabled: bool = False
     subtitle_track: int | None = None  # embedded sid; None = first / default track
     subtitle_file: str | None = None  # external .srt / .ass (takes precedence over embedded)
+    # Phase 5 (console redesign): operator colour tag shown on the cue card
+    color_tag: str | None = None
     state: CueState = field(default=CueState.IDLE, compare=False, repr=False)
 
     def __setattr__(self, name: str, value: Any) -> None:
@@ -818,6 +840,10 @@ class Cue:
             value = str(value) if value else None
         elif name == "group":
             value = int(clamp(_opt_int(value) or 1, 1, MAX_GROUPS))
+        elif name == "color_tag":
+            text = str(value).strip() if value else ""
+            value = text.lower() if len(text) == 7 and text.startswith("#") and all(
+                c in "0123456789abcdefABCDEF" for c in text[1:]) else None
         elif name in ("link_next", "subtitles_enabled"):
             value = bool(value)
         elif name == "subtitle_track":
@@ -1046,6 +1072,7 @@ class Cue:
             "subtitles_enabled": self.subtitles_enabled,
             "subtitle_track": self.subtitle_track,
             "subtitle_file": self.subtitle_file,
+            "color_tag": self.color_tag,
         }
 
     @classmethod
@@ -1090,6 +1117,7 @@ class Cue:
             subtitles_enabled=data.get("subtitles_enabled", False),
             subtitle_track=data.get("subtitle_track"),
             subtitle_file=data.get("subtitle_file"),
+            color_tag=data.get("color_tag"),
         )
 
 

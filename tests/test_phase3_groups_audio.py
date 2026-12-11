@@ -670,7 +670,7 @@ def test_inspector_routing_and_audio_track_editors(app, tmp_path, monkeypatch):
     panel.set_context(show, [("auto", "Autoselect"), ("wasapi/{a}", "Speakers")])
     panel.set_cue(cue, show.cues)
     panel.show()
-    assert panel.form.isRowVisible(panel.track_table) and panel.track_table.rowCount() == 3
+    assert panel.row_visible(panel.track_table) and panel.track_table.rowCount() == 3
     panel.group_combo.setCurrentIndex(panel.group_combo.findData(3))
     panel.output_combo.setCurrentIndex(panel.output_combo.findData("out2"))
     panel.link_next.setChecked(True)
