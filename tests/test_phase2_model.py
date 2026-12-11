@@ -4,7 +4,6 @@ thumbnails, test card settings and .cueplay v2 serialization (with v1 compatibil
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 
 import pytest
@@ -23,6 +22,7 @@ from cueplayback.core.cue_model import (
     TransitionType,
     Trim,
 )
+from cueplayback.core import playback_engine
 from cueplayback.core.playback_engine import Fade, Stopwatch
 from cueplayback.core.show_serializer import FORMAT_ID, FORMAT_VERSION, load_show, save_show, show_from_dict
 from cueplayback.utils.media_probe import parse_ffprobe_json, thumbnail_cache_key
@@ -288,21 +288,80 @@ def test_thumbnail_cache_key_tracks_file_and_frame(tmp_path: Path):
 # --------------------------------------------------------------------------- #
 # Engine timing helpers (pure Python, no libmpv needed)
 # --------------------------------------------------------------------------- #
-def test_fade_with_delay():
+# These never read the real clock: Fade.value()/finished() take synthetic ``now``
+# timestamps, and the engine's ``time.monotonic`` is swapped for a manual clock so
+# Fade.t0 and Stopwatch are exact. Live timing flaked on slow / coarse-clock CI.
+class FakeClock:
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = start
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    fake = FakeClock()
+    monkeypatch.setattr(playback_engine, "time", fake)
+    return fake
+
+
+def test_fade_with_delay(clock):
     fade = Fade(0.0, 1.0, 1.0, delay=0.5)
     t0 = fade.t0
-    assert fade.value(t0 + 0.25) == 0.0
+    assert t0 == 1000.0  # created from the fake clock, not the wall clock
+    assert fade.value(t0 - 1.0) == 0.0  # before start
+    assert fade.value(t0 + 0.25) == 0.0  # still inside the delay
+    assert fade.value(t0 + 0.5) == 0.0  # delay just ended, ramp not started
+    assert fade.value(t0 + 0.75) == pytest.approx(0.25)
     assert fade.value(t0 + 1.0) == pytest.approx(0.5)
-    assert fade.value(t0 + 2.0) == 1.0
+    assert fade.value(t0 + 1.5) == 1.0
+    assert fade.value(t0 + 2.0) == 1.0  # clamped after the end
     assert not fade.finished(t0 + 1.4) and fade.finished(t0 + 1.5)
-    assert Fade(0.3, 0.0, 0.0).value(time.monotonic()) == 0.0
 
 
-def test_stopwatch_seek_and_pause():
+def test_fade_zero_duration_jumps_to_end(clock):
+    fade = Fade(0.3, 0.0, 0.0)
+    t0 = fade.t0
+    assert fade.value(t0 + 0.001) == 0.0
+    assert fade.value(t0 + 10.0) == 0.0
+    assert fade.finished(t0)
+
+
+def test_fade_zero_duration_with_delay_holds_then_cuts(clock):
+    fade = Fade(0.3, 0.0, 0.0, delay=0.5)
+    t0 = fade.t0
+    assert fade.value(t0 + 0.49) == 0.3
+    assert fade.value(t0 + 0.51) == 0.0
+    assert not fade.finished(t0 + 0.49) and fade.finished(t0 + 0.5)
+
+
+def test_fade_down_and_negative_inputs_clamp(clock):
+    fade = Fade(1.0, 0.0, 2.0, delay=-1.0)  # negative delay is treated as none
+    t0 = fade.t0
+    assert fade.delay == 0.0
+    assert fade.value(t0 + 0.5) == pytest.approx(0.75)
+    assert fade.value(t0 + 1.0) == pytest.approx(0.5)
+    assert fade.value(t0 + 3.0) == 0.0
+    assert Fade(0.0, 1.0, -5.0).duration == 0.0
+
+
+def test_stopwatch_seek_and_pause(clock):
     sw = Stopwatch(5.0)
-    assert sw.elapsed() == pytest.approx(5.0, abs=0.05)
+    assert sw.elapsed() == 5.0
+    clock.advance(1.5)
+    assert sw.elapsed() == 6.5
     sw.pause()
+    clock.advance(10.0)  # paused: time doesn't count
+    assert sw.elapsed() == 6.5
     sw.set_elapsed(2.0)
-    assert sw.elapsed() == pytest.approx(2.0, abs=1e-6)
+    assert sw.elapsed() == 2.0
     sw.resume()
-    assert sw.elapsed() == pytest.approx(2.0, abs=0.05)
+    assert sw.elapsed() == 2.0
+    clock.advance(0.25)
+    assert sw.elapsed() == 2.25
+    sw.set_elapsed(-3.0)  # clamped to zero
+    assert sw.elapsed() == 0.0
