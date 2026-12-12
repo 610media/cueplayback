@@ -98,7 +98,8 @@ def test_release_workflow_shape():
     jobs = workflow_jobs(wf)
     assert set(jobs) == {"build-windows", "build-macos", "release", "release-macos"}
     assert "runs-on: windows-latest" in jobs["build-windows"]
-    assert "runs-on: macos-15\n" in jobs["build-macos"]  # pinned arm64 image, not macos-latest
+    # Intel image: the hosted arm64 pools time out in the queue; Rosetta 2 runs it on Apple Silicon.
+    assert "runs-on: macos-15-intel\n" in jobs["build-macos"]
 
 
 def test_macos_outage_never_blocks_the_windows_release():

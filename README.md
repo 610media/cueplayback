@@ -94,7 +94,7 @@ CuePlayback ships as standalone apps: users need no Python, mpv or FFmpeg.
 |---|---|---|
 | Windows x64 | `CuePlayback-Windows-x64.zip` | `CuePlayback\CuePlayback.exe` plus its `_internal` folder (fast start; recommended) |
 | Windows x64 | `CuePlayback.exe` | the same app as one self-extracting file (slower start: it unpacks to `%TEMP%` on every launch) |
-| macOS (Apple Silicon) | `CuePlayback-macOS.dmg` | `CuePlayback.app`; drag it to Applications |
+| macOS (Intel; Apple Silicon via Rosetta 2) | `CuePlayback-macOS.dmg` | `CuePlayback.app`; drag it to Applications |
 
 Both bundle libmpv, ffmpeg and ffprobe in `assets/bin` inside the app, the `qpb` icons, and every Qt plugin they use. The macOS app registers `.cueplay` files (bundle id `net.cueplayback.app`), so double-clicking a show opens it. User caches (`thumbnails/`, `waveforms/`, `countdown/`) and the log file (`logs/cueplayback.log`; packaged builds have no console) live in `%APPDATA%\CuePlayback` on Windows and `~/Library/Application Support/CuePlayback` on macOS.
 
@@ -108,13 +108,13 @@ This writes `dist\CuePlayback\`, `dist\CuePlayback-Windows-x64.zip` and `dist\Cu
 
 **Release from GitHub**: `.github/workflows/build-release.yml` runs on `v*` tags and on demand (*Run workflow*):
 - `build-windows` downloads the newest shinchiro libmpv and BtbN's LGPL *shared* FFmpeg (`scripts/fetch_windows_deps.py`), runs the tests, then builds and smoke-tests both Windows downloads.
-- `build-macos` (on the pinned `macos-15` arm64 image) installs mpv with Homebrew, runs the tests, then builds, checks and smoke-tests the app and DMG.
+- `build-macos` (on the `macos-15-intel` image, because the hosted arm64 pools kept timing out in the queue) installs mpv with Homebrew, runs the tests, then builds, checks and smoke-tests the app and DMG.
 - On a tag, `release` publishes the GitHub Release as soon as `build-windows` passes: the zip, the exe, `SHA256SUMS-Windows.txt` and `CuePlayback-Windows-x64-deps.txt` (the exact libmpv / FFmpeg builds bundled). It doesn't wait for macOS.
 - `release-macos` then adds `CuePlayback-macOS.dmg`, `SHA256SUMS-macOS.txt` and `CuePlayback-macOS-deps.txt` to the same release when `build-macos` passes. If the macOS job fails or never gets a runner, the release ships Windows-only; open the run and use *Re-run failed jobs* later, which rebuilds macOS and attaches the DMG.
 
 The tag must match `__version__` (`src/cueplayback/__init__.py` and `pyproject.toml`), or the build stops. Pin the native builds for a reproducible release with `MPV_WINBUILD_TAG` / `FFMPEG_BRANCH` in the workflow.
 
-Not done yet: code signing. The Windows exe is unsigned (SmartScreen warns on first launch). The macOS app is ad-hoc signed and not notarized, so first launch needs right-click → *Open*, or *System Settings → Privacy & Security → Open Anyway*. Signing and notarization need a code-signing certificate and an Apple Developer ID. Intel Macs aren't built either (only `macos-15`, arm64), and Windows `.cueplay` file association needs an installer (the zip registers nothing).
+Not done yet: code signing. The Windows exe is unsigned (SmartScreen warns on first launch). The macOS app is ad-hoc signed and not notarized, so first launch needs right-click → *Open*, or *System Settings → Privacy & Security → Open Anyway*. Signing and notarization need a code-signing certificate and an Apple Developer ID. There's no native Apple Silicon build either: the DMG is x86_64, so on an M-series Mac macOS offers to install Rosetta 2 on first launch, and the app runs translated (hardware video decoding still works). Windows `.cueplay` file association needs an installer (the zip registers nothing).
 
 ## Setup
 

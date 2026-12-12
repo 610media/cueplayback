@@ -70,10 +70,11 @@ jobs:
           compression-level: 0  # already compressed
 
   build-macos:
-    # Pinned Apple Silicon (arm64) image rather than the floating macos-latest label.
-    # If this pool is congested the Windows release is still published (see the
+    # Intel (x86_64) image: the hosted arm64 pools kept timing out in the queue. The
+    # DMG is therefore an Intel build; Apple Silicon Macs run it through Rosetta 2.
+    # If this pool is congested too, the Windows release is still published (see the
     # release jobs below); re-run this job later to add the DMG to the same release.
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -100,7 +101,8 @@ jobs:
 
       # PyInstaller copies libmpv and every Homebrew dylib it needs into the .app and
       # rewrites their load paths; build_release.py then fails if any Mach-O in the bundle
-      # still points at /opt/homebrew, verifies the signature and smoke-tests the app.
+      # still points at Homebrew (/usr/local on Intel, /opt/homebrew on arm64), verifies
+      # the signature and smoke-tests the app.
       - name: Build CuePlayback.app and DMG
         run: |
           TAG_ARGS=()
