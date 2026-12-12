@@ -186,3 +186,97 @@ def test_contact_handler_is_valid_php():
     form = (SITE / "contact.html").read_text(encoding="utf-8")
     for topic in re.findall(r"'([^']+)'", handler.split("const TOPICS = [", 1)[1].split("];", 1)[0]):
         assert f'value="{html.escape(topic, quote=False)}"' in form, topic
+
+
+# ---- Cloudflare Turnstile ---------------------------------------------------------------
+TURNSTILE_SITE_KEY = "0x4AAAAAAGsvrxAATawLKWvh"
+TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js"
+
+
+def test_contact_page_embeds_turnstile_above_the_submit_button():
+    page = (SITE / "contact.html").read_text(encoding="utf-8")
+    assert f'<script src="{TURNSTILE_SCRIPT}" async defer></script>' in page
+    widget = f'<div class="cf-turnstile" data-sitekey="{TURNSTILE_SITE_KEY}" data-theme="dark"></div>'
+    assert page.count(widget) == 1
+    form = page.split('<form id="contact-form"', 1)[1].split("</form>", 1)[0]
+    after_widget = form.split(widget, 1)[1]
+    assert re.match(r'\s*<button class="btn btn-primary" type="submit">Send message</button>', after_widget)
+
+
+def test_form_script_sends_the_token_and_resets_the_widget():
+    js = (SITE / "assets/js/main.js").read_text(encoding="utf-8")
+    assert 'data.set("cf-turnstile-response", token)' in js
+    assert "body: data," in js
+    assert "window.turnstile.reset()" in js
+    # The reset runs in the final .then(), i.e. after success, a server error or a network failure.
+    tail = js.split('.catch(function () { fallback("The contact form isn\'t available right now."); })', 1)[1]
+    assert tail.lstrip().startswith(".then(function () {\n          resetTurnstile();")
+
+
+def test_csp_allows_turnstile():
+    htaccess = (SITE / ".htaccess").read_text(encoding="utf-8")
+    csp = re.search(r'Content-Security-Policy "([^"]+)"', htaccess).group(1)
+    directives = {d.split()[0]: d.split()[1:] for d in (x.strip() for x in csp.split(";")) if d}
+    assert "https://challenges.cloudflare.com" in directives["script-src"]
+    assert "https://challenges.cloudflare.com" in directives["frame-src"]
+    assert '<Files "turnstile-secret.php">' in htaccess
+
+
+def test_handler_verifies_turnstile_before_sending_mail():
+    handler = (SITE / "contact-handler.php").read_text(encoding="utf-8")
+    assert "define('TURNSTILE_SECRET_KEY'" in handler
+    assert "const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';" in handler
+    assert "curl_init(TURNSTILE_VERIFY_URL)" in handler
+    assert "file_get_contents(TURNSTILE_VERIFY_URL, false, $context)" in handler
+    for field in ("'secret'   => TURNSTILE_SECRET_KEY", "'response' => $token", "'remoteip' => client_ip()"):
+        assert field in handler
+    assert handler.index("'HTTP_CF_CONNECTING_IP', 'REMOTE_ADDR'") < handler.index("function turnstile_post")
+    main = handler.split("// ---- method & origin", 1)[1]
+    assert main.index("$verdict = turnstile_post(") < main.index("@mail(")
+    assert main.index("empty($verdict['success'])") < main.index("@mail(")
+
+
+def test_turnstile_secret_is_never_committed():
+    """The repository is public, so the secret may only live in the git-ignored include."""
+    handler = (SITE / "contact-handler.php").read_text(encoding="utf-8")
+    assert not re.search(r"'0x4[0-9A-Za-z_-]{20,}'", handler)
+    gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "website/turnstile-secret.php" in gitignore
+    git = shutil.which("git")
+    if git:
+        tracked = subprocess.run([git, "ls-files", "website"], cwd=ROOT, capture_output=True, text=True).stdout
+        assert "turnstile-secret.php" not in tracked
+
+
+def _run_handler(tmp_path: Path, post: dict, server: dict) -> dict:
+    import json
+    php = shutil.which("php")
+    if not php:
+        pytest.skip("php not installed")
+    harness = tmp_path / "harness.php"
+    harness.write_text(
+        "<?php\n"
+        f"$_SERVER = array_merge($_SERVER, json_decode({json.dumps(json.dumps(server))}, true));\n"
+        f"$_POST = json_decode({json.dumps(json.dumps(post))}, true);\n"
+        f"require {json.dumps(str(SITE / 'contact-handler.php'))};\n",
+        encoding="utf-8")
+    env = {**__import__("os").environ, "TMP": str(tmp_path), "TEMP": str(tmp_path), "TMPDIR": str(tmp_path)}
+    out = subprocess.run([php, str(harness)], capture_output=True, text=True, env=env, timeout=30)
+    return json.loads(out.stdout)
+
+
+def test_handler_rejects_missing_token_and_rate_limits_by_cloudflare_ip(tmp_path):
+    post = {"name": "Test Operator", "email": "operator@example.com", "topic": "Other",
+            "message": "A message that is long enough to pass validation."}
+    server = {"REQUEST_METHOD": "POST", "HTTP_ACCEPT": "application/json", "HTTP_HOST": "cueplayback.net",
+              "REMOTE_ADDR": "198.51.100.7",            # the Cloudflare edge, shared by many visitors
+              "HTTP_CF_CONNECTING_IP": "203.0.113.42"}  # the real visitor
+    for _ in range(5):
+        reply = _run_handler(tmp_path, post, server)
+        assert reply["ok"] is False
+        assert "verification" in reply["error"]
+    reply = _run_handler(tmp_path, post, server)
+    assert reply == {"ok": False, "error": reply["error"]} and "Too many messages" in reply["error"]
+    # Another visitor behind the same Cloudflare edge address is not affected.
+    reply = _run_handler(tmp_path, post, {**server, "HTTP_CF_CONNECTING_IP": "203.0.113.43"})
+    assert "verification" in reply["error"]

@@ -142,6 +142,16 @@
       if (data.get("version")) lines.push("CuePlayback version: " + data.get("version"));
       return "mailto:" + email + "?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(lines.join("\n"));
     };
+    // Cloudflare Turnstile: the widget adds a hidden cf-turnstile-response field to the
+    // form. Each token is single-use, so the widget is reset after every attempt.
+    var turnstileToken = function () {
+      var field = $("[name='cf-turnstile-response']", form);
+      if (field && field.value) return field.value;
+      try { return window.turnstile ? window.turnstile.getResponse() || "" : ""; } catch (err) { return ""; }
+    };
+    var resetTurnstile = function () {
+      try { if (window.turnstile) window.turnstile.reset(); } catch (err) { /* widget not rendered */ }
+    };
     var fallback = function (reason) {
       show("err", reason + ' You can <a href="' + mailtoHref().replace(/"/g, "&quot;") +
         '">send it from your email app</a> instead (your message is filled in), or write to <a href="mailto:' +
@@ -157,12 +167,21 @@
       if (!window.fetch || !window.FormData) return; // plain POST to contact-handler.php
       e.preventDefault();
       if (!form.reportValidity()) return;
+      var token = turnstileToken();
+      if (!token) {
+        show("err", window.turnstile
+          ? "Please complete the verification check above the Send button, then try again."
+          : "The spam check couldn't load. Please allow challenges.cloudflare.com, reload the page, or email us directly.");
+        return;
+      }
+      var data = new FormData(form);
+      data.set("cf-turnstile-response", token);
       var button = $("button[type='submit']", form);
       button.disabled = true;
       button.textContent = "Sending…";
       fetch(form.action, {
         method: "POST",
-        body: new FormData(form),
+        body: data,
         headers: { Accept: "application/json" },
         credentials: "same-origin"
       })
@@ -183,7 +202,11 @@
           }
         })
         .catch(function () { fallback("The contact form isn't available right now."); })
-        .then(function () { button.disabled = false; button.textContent = "Send message"; });
+        .then(function () {
+          resetTurnstile();
+          button.disabled = false;
+          button.textContent = "Send message";
+        });
     });
 
     // Copy-email button

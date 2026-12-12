@@ -15,6 +15,17 @@ ErrorDocument 404 /404.html
 </IfModule>
 
 # ---- Never serve hidden files (.git, .htaccess, .env …) ---------------------------
+# The Turnstile secret lives in this file; PHP includes it, browsers may never fetch it.
+<Files "turnstile-secret.php">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</Files>
+
 <FilesMatch "^\.">
   <IfModule mod_authz_core.c>
     Require all denied
@@ -32,7 +43,7 @@ ErrorDocument 404 /404.html
   Header always set Referrer-Policy "strict-origin-when-cross-origin"
   Header always set X-Frame-Options "DENY"
   Header always set Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
-  Header always set Content-Security-Policy "default-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' data:; script-src 'self'; style-src 'self'; font-src 'self'; form-action 'self' mailto:; base-uri 'self'; object-src 'none'; frame-ancestors 'none'"
+  Header always set Content-Security-Policy "default-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' data:; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self'; font-src 'self'; form-action 'self' mailto:; base-uri 'self'; object-src 'none'; frame-ancestors 'none'"
 </IfModule>
 
 # ---- Types and caching ---------------------------------------------------------------

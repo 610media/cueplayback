@@ -81,18 +81,20 @@
   <h2 id="summary">2. Summary</h2>
   <ul>
     <li><b>The desktop app collects no telemetry.</b> It has no analytics, crash uploads, advertising identifiers or background “phone home”.</li>
-    <li><b>The website sets no cookies</b> and uses no third-party analytics, advertising or social-media trackers.</li>
+    <li><b>The website sets no cookies of its own</b> and uses no analytics, advertising or social-media trackers. Cloudflare protects the site and the contact form, as described below.</li>
     <li>We handle personal information only when you <b>contact us</b> or, once paid plans are available, when you <b>subscribe</b>.</li>
     <li><b>We do not sell or share your personal information</b> for cross-context behavioural advertising.</li>
   </ul>
 
   <h2 id="website">3. Information on cueplayback.net</h2>
+  <h3 id="cloudflare">3.0 Cloudflare</h3>
+  <p>cueplayback.net is delivered through Cloudflare, which acts as our content-delivery and security provider. Cloudflare processes each request, including your IP address and browser details, to deliver the site and block attacks, under its own privacy policy. Cloudflare may set strictly necessary security cookies to tell people from automated traffic. We don't use it for analytics or advertising.</p>
   <h3>3.1 Server logs</h3>
   <p>Like nearly every website, our hosting provider's web servers automatically record standard request logs: IP address, date and time, the page or file requested, the referring page, browser user agent, and the response status. We use these logs only to operate, secure and troubleshoot the site, for example to detect abuse. They are kept for a limited period set by our host, typically no more than 90 days, and are not combined with other data to identify you.</p>
   <h3>3.2 Downloads and release information</h3>
   <p>The download buttons link to files hosted in our public GitHub repository. When you download CuePlayback, or when a page shows the current version, file sizes and checksums, your browser connects directly to GitHub (<code>github.com</code>, <code>api.github.com</code> and GitHub's file servers). GitHub receives your IP address and browser information under its own privacy statement. We don't receive any personal information from GitHub about who downloaded the app.</p>
-  <h3>3.3 Contact form and email</h3>
-  <p>When you use the contact form or email us, we receive what you send: your name, email address, topic, optional system details and your message. The form is processed on our own web host and delivered to our mailbox. To block spam, the form uses a hidden field and a timing check. It also keeps a one-way hash of your IP address for up to one hour to limit repeated submissions. We use your message only to answer you and to keep a record of support we've given.</p>
+  <h3 id="contact-form">3.3 Contact form and email</h3>
+  <p>When you use the contact form or email us, we receive what you send: your name, email address, topic, optional system details and your message. The form is processed on our own web host and delivered to our mailbox. To block spam, the form uses a hidden field, a timing check and <b>Cloudflare Turnstile</b>, a privacy-focused check that runs in your browser and sends signals about your browser and device, and your IP address, to Cloudflare. We send the resulting token and your IP address to Cloudflare once to verify it. The form also keeps a one-way hash of your IP address for up to one hour to limit repeated submissions. We use your message only to answer you and to keep a record of support we've given.</p>
 
   <h2 id="app">4. The CuePlayback desktop app</h2>
   <p>CuePlayback is offline-first. It works without an internet connection and without an account.</p>
@@ -109,7 +111,7 @@
   <p>We use subscription information to provide and renew your plan, send receipts and service notices, provide support, prevent fraud, and meet tax and accounting obligations.</p>
 
   <h2 id="cookies">6. Cookies &amp; local storage</h2>
-  <p>cueplayback.net does <b>not</b> set cookies. To avoid asking GitHub for release information on every page, your browser keeps a copy of the current release details (version, date, file names and sizes) in <code>sessionStorage</code> for up to ten minutes. It contains no personal information and is erased when you close the tab. Because we use no non-essential cookies or trackers, there's no consent banner. If we ever add them, we'll ask for your consent first where the law requires it.</p>
+  <p>cueplayback.net doesn't set cookies of its own. Cloudflare may set strictly necessary security cookies (see <a href="#cloudflare">section 3.0</a>). To avoid asking GitHub for release information on every page, your browser keeps a copy of the current release details (version, date, file names and sizes) in <code>sessionStorage</code> for up to ten minutes. It contains no personal information and is erased when you close the tab. Because we use no non-essential cookies or trackers, there's no consent banner. If we ever add them, we'll ask for your consent first where the law requires it.</p>
 
   <h2 id="use">7. How we use information, and our legal bases</h2>
   <div class="table-wrap">
@@ -127,7 +129,7 @@
   </div>
 
   <h2 id="sharing">8. Sharing &amp; service providers</h2>
-  <p>We don't sell or rent personal information. We share it only with service providers that help us run CuePlayback, such as our web host and email provider and, for subscriptions, our payment and tax provider. They may use it only to provide their services to us. We may also disclose information when the law requires it, to protect our rights or users' safety, or as part of a merger or sale of our business, in which case this policy continues to apply.</p>
+  <p>We don't sell or rent personal information. We share it only with service providers that help us run CuePlayback, such as our web host, Cloudflare (content delivery, security and the Turnstile spam check), our email provider and, for subscriptions, our payment and tax provider. They may use it only to provide their services to us. We may also disclose information when the law requires it, to protect our rights or users' safety, or as part of a merger or sale of our business, in which case this policy continues to apply.</p>
 
   <h2 id="retention">9. Retention &amp; security</h2>
   <ul>

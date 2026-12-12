@@ -23,3 +23,6 @@ dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# Website secrets (uploaded to the server by hand, never committed)
+website/turnstile-secret.php
