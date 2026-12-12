@@ -2,8 +2,9 @@
 
 Search order for native binaries:
   1. ``assets/bin/`` in the source tree (local development)
-  2. the PyInstaller bundle (``sys._MEIPASS`` and ``_MEIPASS/assets/bin``) and the
-     folder containing the frozen executable
+  2. the PyInstaller bundle: on macOS ``CuePlayback.app/Contents/Frameworks/assets/bin`` and
+     ``Contents/Frameworks``; elsewhere ``sys._MEIPASS``, ``_MEIPASS/assets/bin`` and the folder
+     containing the frozen executable
   3. common system locations (Homebrew on macOS) and every directory on ``PATH``
 """
 
@@ -14,6 +15,8 @@ import logging
 import os
 import shutil
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -73,8 +76,23 @@ def log_dir() -> Path:
     return user_data_dir() / "logs"
 
 
+def mac_app_frameworks_dirs() -> list[Path]:
+    """``Contents/Frameworks/assets/bin`` and ``Contents/Frameworks`` of a frozen ``.app``.
+
+    Both hold libmpv (as libmpv.dylib and libmpv.2.dylib); ``scripts/build_release.py``
+    and ``cueplayback.spec`` put it in both places.
+    """
+    if not (IS_MACOS and is_frozen()):
+        return []
+    macos = Path(sys.executable).resolve().parent  # …/CuePlayback.app/Contents/MacOS
+    if macos.name != "MacOS" or macos.parent.name != "Contents":
+        return []  # a onedir build run outside an .app
+    frameworks = macos.parent / "Frameworks"
+    return [frameworks / "assets" / "bin", frameworks]
+
+
 def _candidate_dirs() -> list[Path]:
-    dirs: list[Path] = [bin_dir()]
+    dirs: list[Path] = mac_app_frameworks_dirs() + [bin_dir()]
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         dirs += [Path(meipass), Path(meipass) / "assets" / "bin"]
@@ -156,16 +174,46 @@ def _prepare_library_search(lib: Path) -> None:
         except OSError:  # pragma: no cover - directory vanished
             pass
     elif IS_MACOS:
-        for var in ("DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
-            os.environ[var] = directory + os.pathsep + os.environ.get(var, "")
-        # python-mpv looks up "libmpv.dylib"; pre-loading the exact file makes its
-        # dependencies resolvable even when only libmpv.2.dylib is present.
+        # Only DYLD_LIBRARY_PATH: setting DYLD_FALLBACK_LIBRARY_PATH would replace ctypes'
+        # default fallback list, which PyInstaller extends with Contents/Frameworks.
+        os.environ["DYLD_LIBRARY_PATH"] = directory + os.pathsep + os.environ.get("DYLD_LIBRARY_PATH", "")
+        # Pre-loading the exact file makes its @rpath dependencies resolve from the bundle.
         try:
             ctypes.CDLL(str(lib), mode=ctypes.RTLD_GLOBAL)
         except OSError as exc:  # pragma: no cover - platform specific
             log.warning("Pre-loading %s failed: %s", lib, exc)
     else:
         os.environ["LD_LIBRARY_PATH"] = directory + os.pathsep + os.environ.get("LD_LIBRARY_PATH", "")
+
+
+# Every name python-mpv passes to find_library, on any platform.
+_LIBMPV_LOOKUP_NAMES = {"mpv", "libmpv", "mpv-1.dll", "mpv-2.dll", "libmpv-2.dll",
+                        "libmpv.dylib", "libmpv.2.dylib", "libmpv.so", "libmpv.so.1", "libmpv.so.2"}
+
+
+@contextmanager
+def _find_library_returns(lib: Path) -> Iterator[None]:
+    """Make python-mpv bind to ``lib`` instead of searching for it.
+
+    On macOS and Linux python-mpv calls ``ctypes.util.find_library("mpv")``, which only knows
+    the unversioned name (libmpv.dylib) and the system search paths: it misses a bundled
+    libmpv.2.dylib ("Cannot find libmpv in the usual places") or picks a different copy
+    than the one found here. ``ctypes.util.find_library`` stays the fallback for other names.
+    """
+    import ctypes.util  # noqa: PLC0415
+
+    original = ctypes.util.find_library
+
+    def find_library(name: str) -> str | None:
+        if name.lower() in _LIBMPV_LOOKUP_NAMES:
+            return str(lib)
+        return original(name)
+
+    ctypes.util.find_library = find_library
+    try:
+        yield
+    finally:
+        ctypes.util.find_library = original
 
 
 _mpv_module: ModuleType | None = None
@@ -191,7 +239,8 @@ def load_mpv() -> tuple[ModuleType | None, LibmpvStatus]:
 
     _prepare_library_search(lib)
     try:
-        import mpv  # noqa: PLC0415 - must be imported after PATH/DLL setup
+        with _find_library_returns(lib):
+            import mpv  # noqa: PLC0415 - must be imported after PATH/DLL setup
     except (OSError, ImportError, AttributeError) as exc:
         _mpv_status = LibmpvStatus(
             False, lib, f"Found {lib.name} but it could not be loaded: {exc}", searched

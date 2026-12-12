@@ -15,6 +15,7 @@ Run it directly with:  pyinstaller --noconfirm cueplayback.spec
 """
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -36,12 +37,43 @@ else:
 missing = [str(p) for p in native if not p.is_file()]
 if missing:
     raise SystemExit(f"Native binaries not found: {missing}")
-if not any(p.name.lower().startswith(("libmpv", "mpv-")) for p in native):
+if not any(p.name.lower().startswith(("libmpv", "mpv-")) for p in native):  # see is_mpv
     raise SystemExit("No libmpv in the bundle list: the app could not play anything. "
                      "Put libmpv-2.dll / libmpv.dylib in assets/bin/ or pass CUEPLAYBACK_BINARIES.")
 
-# Loaded by name at run time: utils/paths.py looks in <bundle>/assets/bin first.
-binaries = [(str(p), "assets/bin") for p in native]
+
+def mac_libmpv_copies(libs):
+    """libmpv under both of its names, for Contents/Frameworks/assets/bin and Contents/Frameworks.
+
+    Homebrew ships libmpv.2.dylib plus a libmpv.dylib symlink; python-mpv asks ctypes for
+    "libmpv.dylib" while the dylib's install name is libmpv.2.dylib, so the bundle carries real
+    copies of both. PyInstaller follows each copy's dependencies (libav*, libplacebo, …),
+    copies them into Contents/Frameworks and rewrites their /opt/homebrew and @rpath
+    references to point inside the app; build_release.py checks that nothing points outside.
+    """
+    stage = ROOT / "build" / "libmpv-stage"
+    shutil.rmtree(stage, ignore_errors=True)
+    stage.mkdir(parents=True)
+    out = []
+    for lib in libs:
+        real = lib.resolve()
+        for name in ("libmpv.dylib", "libmpv.2.dylib"):
+            copy = stage / name
+            shutil.copy2(real, copy)
+            copy.chmod(0o755)  # Homebrew installs it read-only; PyInstaller rewrites it in place
+            out += [(str(copy), "assets/bin"), (str(copy), ".")]
+        break  # one libmpv is enough
+    return out
+
+
+# Loaded by name at run time: utils/paths.py looks in Contents/Frameworks/assets/bin and
+# Contents/Frameworks (macOS) or <bundle>/assets/bin first.
+is_mpv = lambda p: p.name.lower().startswith(("libmpv", "mpv-"))  # noqa: E731
+if IS_MAC:
+    binaries = mac_libmpv_copies([p for p in native if is_mpv(p)])
+    binaries += [(str(p), "assets/bin") for p in native if not is_mpv(p)]
+else:
+    binaries = [(str(p), "assets/bin") for p in native]
 datas = [(str(p), "assets/icons") for p in sorted(ICONS.glob("*")) if p.is_file()]
 
 a = Analysis(  # noqa: F821

@@ -9,8 +9,11 @@ and, unless ``--no-onefile``, a single-file ``dist/CuePlayback.exe``.
 macOS produces ``dist/CuePlayback.app`` and ``dist/CuePlayback-macOS.dmg``.
 
 Native binaries bundled into ``assets/bin`` inside the app:
-  * libmpv: ``--mpv-lib`` (default: the one the app itself would load, e.g. assets/bin/libmpv-2.dll
-    or Homebrew's libmpv.dylib)
+  * libmpv: ``--mpv-lib`` (default: Windows, the one the app itself would load, e.g.
+    assets/bin/libmpv-2.dll; macOS, Homebrew's /opt/homebrew/opt/mpv/lib or /usr/local/opt/mpv/lib).
+    On macOS it is bundled as libmpv.dylib and libmpv.2.dylib in Contents/Frameworks/assets/bin
+    and Contents/Frameworks, with every dependent dylib copied in and relinked (checked by
+    check_mac_bundle)
   * ffmpeg + ffprobe (thumbnails, waveforms, media info): ``--ffmpeg-dir`` (default: next to
     libmpv in assets/bin, else Homebrew's ffmpeg on macOS); ``--no-ffmpeg`` skips them.
     For a *shared* ffmpeg build every DLL in that folder is bundled too.
@@ -108,20 +111,35 @@ def brew_prefix(formula: str = "") -> Path | None:
     return Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
 
 
+HOMEBREW_MPV_LIBS = (Path("/opt/homebrew/opt/mpv/lib"), Path("/usr/local/opt/mpv/lib"))
+MAC_LIBMPV_NAMES = ("libmpv.dylib", "libmpv.2.dylib")
+
+
+def homebrew_libmpv() -> Path | None:
+    """Homebrew's libmpv (Apple silicon, then Intel prefix, then whatever ``brew --prefix`` says)."""
+    folders = list(HOMEBREW_MPV_LIBS)
+    prefix = brew_prefix("mpv")
+    if prefix:
+        folders.append(prefix / "lib")
+    for folder in folders:
+        for name in MAC_LIBMPV_NAMES:
+            if (folder / name).is_file():
+                return folder / name
+    return None
+
+
 def find_mpv_lib(explicit: str | None) -> Path:
     if explicit:
         lib = Path(explicit)
     else:
         from cueplayback.utils.paths import find_libmpv  # noqa: PLC0415
 
-        lib = find_libmpv()
-        if lib is None and IS_MAC and brew_prefix("mpv"):
-            lib = brew_prefix("mpv") / "lib" / "libmpv.dylib"
+        lib = (homebrew_libmpv() or find_libmpv()) if IS_MAC else find_libmpv()
     if lib is None or not lib.is_file():
-        raise SystemExit("libmpv not found: put it in assets/bin/ or pass --mpv-lib")
-    # Homebrew's libmpv.dylib is a symlink to libmpv.2.dylib: bundle the real file under a
-    # name utils/paths.py looks for. Keep the original location so its own @rpath /
-    # @loader_path references still resolve while PyInstaller collects its dependencies.
+        hint = "brew install mpv, " if IS_MAC else ""
+        raise SystemExit(f"libmpv not found: {hint}put it in assets/bin/ or pass --mpv-lib")
+    # Homebrew's libmpv.dylib is a symlink to libmpv.2.dylib: pass the real file. The spec
+    # bundles it as both libmpv.dylib and libmpv.2.dylib (see mac_libmpv_copies there).
     return lib.resolve()
 
 
@@ -197,7 +215,14 @@ def zip_folder(folder: Path, target: Path) -> None:
 
 
 def check_mac_bundle(app: Path) -> None:
-    """Every Mach-O in the bundle must reference only system libraries or the bundle itself."""
+    """The bundle must carry libmpv under both names, in Frameworks/assets/bin and Frameworks,
+    and every Mach-O in it must reference only system libraries or files inside the bundle."""
+    frameworks = app / "Contents" / "Frameworks"
+    missing = [str(d / n) for d in (frameworks / "assets" / "bin", frameworks) for n in MAC_LIBMPV_NAMES
+               if not (d / n).is_file()]
+    if missing:
+        raise SystemExit("libmpv missing from the bundle:\n  " + "\n  ".join(missing))
+    bundled = {f.name for f in app.rglob("*")}
     bad = []
     for f in app.rglob("*"):
         if not f.is_file() or f.is_symlink():
@@ -211,6 +236,8 @@ def check_mac_bundle(app: Path) -> None:
             ref = line.strip().split(" (")[0]
             if ref.startswith(("/opt/homebrew", "/usr/local", "/opt/local")):
                 bad.append(f"{f.relative_to(app)} -> {ref}")
+            elif ref.startswith("@rpath/") and Path(ref).name not in bundled:
+                bad.append(f"{f.relative_to(app)} -> {ref} (not in the bundle)")
     if bad:
         raise SystemExit("Bundle still links to libraries outside the app:\n  " + "\n  ".join(bad[:40]))
     log("all Mach-O references are inside the bundle or the system")

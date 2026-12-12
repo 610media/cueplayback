@@ -170,8 +170,37 @@ def test_mac_app_frameworks_folder_is_searched(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "IS_MACOS", True)
     monkeypatch.setattr(paths, "IS_WINDOWS", False)
     dirs = [d.resolve() for d in paths._candidate_dirs()]
-    assert (macos.parent / "Frameworks").resolve() in dirs
+    frameworks = (macos.parent / "Frameworks").resolve()
+    assert dirs[:2] == [frameworks / "assets" / "bin", frameworks]  # before Homebrew / PATH
     assert "libmpv.2.dylib" in paths.libmpv_filenames()  # the name Homebrew's real file has
+    # Only libmpv.2.dylib in assets/bin (an older bundle): still found, not "not installed".
+    (frameworks / "assets" / "bin").mkdir(parents=True)
+    (frameworks / "assets" / "bin" / "libmpv.2.dylib").write_bytes(b"")
+    assert paths.find_libmpv() == frameworks / "assets" / "bin" / "libmpv.2.dylib"
+    (frameworks / "libmpv.dylib").write_bytes(b"")
+    assert paths.find_libmpv() == frameworks / "assets" / "bin" / "libmpv.2.dylib"
+
+
+def test_python_mpv_binds_to_the_found_library(tmp_path):
+    """python-mpv's ctypes.util.find_library("mpv") must return the exact file found, even
+    when only libmpv.2.dylib exists (the "Cannot find libmpv in the usual places" bug)."""
+    import ctypes.util
+
+    lib = tmp_path / "libmpv.2.dylib"
+    original = ctypes.util.find_library
+    with paths._find_library_returns(lib):
+        assert ctypes.util.find_library("mpv") == str(lib)
+        assert ctypes.util.find_library("libmpv-2.dll") == str(lib)
+        assert ctypes.util.find_library("c") == original("c")  # other names fall through
+    assert ctypes.util.find_library is original
+
+
+def test_spec_bundles_both_libmpv_names_on_macos():
+    spec = (ROOT / "cueplayback.spec").read_text(encoding="utf-8")
+    assert '("libmpv.dylib", "libmpv.2.dylib")' in spec
+    assert '(str(copy), "assets/bin"), (str(copy), ".")' in spec  # Frameworks/assets/bin + Frameworks
+    assert build_release.MAC_LIBMPV_NAMES == ("libmpv.dylib", "libmpv.2.dylib")
+    assert build_release.HOMEBREW_MPV_LIBS[0] == Path("/opt/homebrew/opt/mpv/lib")
 
 
 def test_user_cache_locations(monkeypatch, tmp_path):
