@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CuePlayback (QPB) — Frame-Accurate Live Event Video & Audio Playback for Windows & macOS</title>
+<meta name="description" content="CuePlayback (QPB) is a cue-based show playback app for live events: a 3-column operator console, 8 playback groups, multi-output and canvas routing, precise fades, and a local web view and REST API. Free download for Windows and macOS.">
+<link rel="canonical" href="https://cueplayback.net/">
+<meta name="theme-color" content="#0e1013">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="CuePlayback (QPB)">
+<meta property="og:title" content="CuePlayback (QPB) — Frame-Accurate Live Event Video & Audio Playback for Windows & macOS">
+<meta property="og:description" content="CuePlayback (QPB) is a cue-based show playback app for live events: a 3-column operator console, 8 playback groups, multi-output and canvas routing, precise fades, and a local web view and REST API. Free download for Windows and macOS.">
+<meta property="og:url" content="https://cueplayback.net/">
+<meta property="og:image" content="https://cueplayback.net/assets/img/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.ico" sizes="16x16 24x24 32x32 48x48 64x64 128x128 256x256">
+<link rel="icon" href="assets/img/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="icon" href="assets/img/icon-512.png" type="image/png" sizes="512x512">
+<link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
+<link rel="stylesheet" href="assets/css/style.css">
+<script src="assets/js/main.js" defer></script>
+<script src="assets/js/releases.js" defer></script>
+<script src="assets/js/console.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand" href="index.html" aria-label="CuePlayback (QPB) home">
+      <img class="screen-only" src="assets/img/cueplayback-logo.svg" alt="CuePlayback (QPB)" width="163" height="38">
+      <img class="print-only" src="assets/img/cueplayback-logo-on-light.svg" alt="" width="163" height="38">
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav"><span class="bars" aria-hidden="true"></span>Menu</button>
+    <nav id="site-nav" class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="index.html#features">Features</a></li>
+        <li><a href="manual.html">User Manual</a></li>
+        <li><a href="docs.html">Docs &amp; FAQs</a></li>
+        <li><a href="contact.html">Contact</a></li>
+        <li><a class="btn btn-primary btn-sm" href="index.html#download">Download</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="hero" id="download" aria-labelledby="hero-title">
+  <div class="container">
+    <div class="hero-copy">
+      <span class="eyebrow">CuePlayback · QPB</span>
+      <h1 id="hero-title">Frame-Accurate Live Event <span class="accent">Video &amp; Audio Playback</span> for Windows &amp; macOS</h1>
+      <p class="lead">CuePlayback, or QPB for short, runs the video and audio for keynotes, award shows, theatre, worship services and broadcast rooms. You build a cue list, press <kbd>GO</kbd>, and every cue lands exactly where you trimmed it, on every screen you've mapped.</p>
+      <div class="hero-badges">
+        <span class="badge">Windows 10 &amp; 11</span>
+        <span class="badge">macOS 12+</span>
+        <span class="badge">Runs fully offline</span>
+        <span class="badge">Hardware video decoding</span>
+      </div>
+      <div class="hero-actions">
+        <div class="download-group" data-download-group>
+  <a class="btn btn-download btn-primary" data-platform="windows" data-asset="CuePlayback.exe" href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback.exe">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg><span class="lbl">Download for Windows<small>Windows 10 &amp; 11 · 64-bit · .exe<span data-asset-size="CuePlayback.exe"></span></small></span>
+  </a>
+  <a class="btn btn-download" data-platform="macos" data-asset="CuePlayback-macOS.dmg" href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback-macOS.dmg">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg><span class="lbl">Download for macOS<small>macOS 12+ · Intel &amp; Apple Silicon · .dmg<span data-asset-size="CuePlayback-macOS.dmg"></span></small></span>
+  </a>
+</div>
+<p class="download-note" data-platform-note="windows" aria-live="polite"></p>
+<p class="download-note" data-platform-note="macos" aria-live="polite"></p>
+<div class="download-meta" id="hero-download-meta">
+  <span class="badge badge-version"><span class="dot" aria-hidden="true"></span><span data-release-version>Latest release</span></span>
+  <span data-release-date></span>
+  <span><a data-asset="CuePlayback-Windows-x64.zip" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback-Windows-x64.zip">Windows portable .zip</a><span data-asset-size="CuePlayback-Windows-x64.zip"></span></span>
+  <span><a data-asset="SHA256SUMS-Windows.txt" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/SHA256SUMS-Windows.txt">SHA-256 (Windows)</a></span>
+  <span><a data-asset="SHA256SUMS-macOS.txt" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/SHA256SUMS-macOS.txt">SHA-256 (macOS)</a></span>
+  <span><a href="manual.html#ch1">Install guide</a></span>
+</div>
+      </div>
+    </div>
+
+    <div class="hero-console">
+      <div class="console" id="console-demo" tabindex="0" role="group" aria-label="Interactive CuePlayback console demo" aria-describedby="console-hint">
+        <div class="console-titlebar">
+          <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <img src="assets/img/favicon-32.png" alt="" width="16" height="16">
+          <span>Summit 2026.cueplay — FOH Rig — CuePlayback</span>
+          <span class="hint" id="console-hint">Live demo · click a cue, then press GO</span>
+        </div>
+        <div class="console-menubar" aria-hidden="true"><span>File</span><span>Edit</span><span>Playback</span><span>Outputs</span><span>Show Control</span><span>Help</span></div>
+        <div class="console-body">
+          <!-- left: transport + cue cards -->
+          <div class="col col-left">
+            <div class="transport">
+              <button type="button" class="t-btn go" data-act="go" aria-label="GO: fire the standby cue">GO</button>
+              <button type="button" class="t-btn" data-act="pause" aria-label="Play / Pause"><span class="pp"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="tri" d="M2 2l7 6-7 6z" fill="#e5e7eb"/><g class="bars" fill="#e5e7eb"><rect x="10.5" y="2" width="2" height="12" rx=".5"/><rect x="13.5" y="2" width="2" height="12" rx=".5"/></g></svg></span></button>
+              <button type="button" class="t-btn" data-act="stop">■ STOP</button>
+              <button type="button" class="t-btn" data-act="prev">◀◀ PREV</button>
+              <button type="button" class="t-btn" data-act="next">NEXT ▶▶</button>
+              <div class="statusline">
+                <span class="standby" data-standby>NEXT: 1. Walk-in Loop</span>
+                <input class="jump" type="text" inputmode="numeric" placeholder="Jump #" aria-label="Jump to cue number">
+              </div>
+              <div class="statusline">
+                <button type="button" class="t-btn toggle" data-act="loop" aria-pressed="false">⟲ LOOP</button>
+                <button type="button" class="t-btn toggle" data-act="auto" aria-pressed="false">→ AUTO</button>
+                <button type="button" class="t-btn panic" data-act="panic">PANIC</button>
+              </div>
+              <div class="adds" aria-hidden="true"><span>＋Media</span><span>＋Separator</span><span>＋Black</span><span>＋Pause</span><span>Remove</span><span>🌐 Web</span></div>
+            </div>
+            <div class="groups-strip" aria-hidden="true"><span class="g1" data-g="1"></span><span class="g2" data-g="2"></span><span class="g3" data-g="3"></span></div>
+            <ul class="cue-list" role="listbox" aria-label="Cue list"></ul>
+            <noscript><p class="small muted">Turn on JavaScript to try the live console.</p></noscript>
+          </div>
+
+          <!-- centre: readouts, program monitor, waveform scrubber -->
+          <div class="col col-center">
+            <div class="readouts">
+              <div class="readout"><div class="cap">ELAPSED</div><div class="tc" data-elapsed>00:00:00:00</div></div>
+              <div class="readout-mid" aria-hidden="true"><span>Main Output ▾ · Test Card</span><span>→ Display 2 ▾ · Show · Outputs…</span></div>
+              <div class="readout rem"><div class="cap">REMAINING</div><div class="tc" data-remaining>--:--:--:--</div></div>
+            </div>
+            <div class="nowline"><span class="now" data-now>—</span><span class="state-chip">IDLE</span></div>
+            <div class="stage">
+              <div class="screen" aria-label="Program output preview" role="img">
+                <div class="picture" data-picture="main"><div class="art"></div><div class="title">CuePlayback<span class="sub">Ready</span></div></div>
+                <div class="picture overlay" data-overlay><span>Lower third</span></div>
+                <div class="blackout-veil"></div>
+                <span class="hw-badge" hidden></span>
+              </div>
+            </div>
+            <div class="scrub" title="Click to seek the cue on air">
+              <svg viewBox="0 0 1000 70" preserveAspectRatio="none" aria-hidden="true"></svg>
+              <span class="trim l"></span><span class="trim r"></span>
+              <span class="played"></span>
+            </div>
+          </div>
+
+          <!-- right: inspector -->
+          <div class="col col-right" aria-label="Cue Inspector">
+            <div class="insp-sec"><h5>General &amp; Color Tag</h5>
+              <dl><dt>Name</dt><dd data-i="name"></dd><dt>Type</dt><dd data-i="type"></dd><dt>Media</dt><dd data-i="media"></dd></dl></div>
+            <div class="insp-sec"><h5>Timing, Speed, Loop &amp; Goto</h5>
+              <dl><dt>Trim In</dt><dd data-i="trimin"></dd><dt>Trim Out</dt><dd data-i="trimout"></dd><dt>Hold</dt><dd data-i="hold"></dd><dt>Speed</dt><dd>100 % · Keep pitch</dd><dt>Follow Action</dt><dd data-i="follow"></dd></dl></div>
+            <div class="insp-sec"><h5>Transitions</h5>
+              <dl><dt>In</dt><dd data-i="tin"></dd><dt>Out</dt><dd data-i="tout"></dd></dl></div>
+            <div class="insp-sec"><h5>Audio &amp; Multi-Track Routing</h5>
+              <dl><dt>Volume</dt><dd data-i="volume"></dd><dt>Device</dt><dd>Group default</dd></dl></div>
+            <div class="insp-sec"><h5>Geometry / Output Routing</h5>
+              <dl><dt>Group</dt><dd data-i="group"></dd><dt>Output</dt><dd data-i="output"></dd><dt>Opacity</dt><dd>100%</dd></dl></div>
+          </div>
+        </div>
+        <div class="console-status">
+          <span>Keys while the demo has focus: <kbd>Enter</kbd> GO · <kbd>Space</kbd> Play/Pause · <kbd>Esc</kbd> STOP · <kbd>PgUp</kbd>/<kbd>PgDn</kbd> standby · <kbd>Shift</kbd>+<kbd>Esc</kbd> PANIC</span>
+          <span>Double-click a cue to put it on standby</span>
+        </div>
+        <p class="visually-hidden" aria-live="polite" data-live></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section section-alt" id="features" aria-labelledby="features-title">
+  <div class="container">
+    <div class="section-head">
+      <span class="eyebrow">Core capabilities</span>
+      <h2 id="features-title">Everything a show operator reaches for, in one console</h2>
+      <p class="lead">QPB is built around a single idea: whoever is running the show should see what is on air, what is next, and how long is left, without hunting for anything.</p>
+    </div>
+    <div class="grid grid-3">
+      <article class="card a1">
+        <h3><span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M8 4v16M16 4v16"/></svg></span>3-Column Show Control Console</h3>
+        <p class="dim">Cue list and transport on the left. Large <b>ELAPSED</b> / <b>REMAINING</b> timecode and a live program preview in the centre. The Cue Inspector on the right.</p>
+      </article>
+      <article class="card a2">
+        <h3><span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/><path d="M3 17.5l9 5 9-5" opacity=".5"/></svg></span>8 Playback Groups</h3>
+        <p class="dim">Up to eight independent, colour-coded layers. A lower third or a music bed keeps running while the background changes underneath it.</p>
+      </article>
+      <article class="card a6">
+        <h3><span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="5" width="9" height="7" rx="1"/><rect x="13" y="5" width="9" height="7" rx="1"/><path d="M6.5 12v4M17.5 12v4M4 19h17"/></svg></span>Multi-Out &amp; Canvas Mode</h3>
+        <p class="dim">Send groups to up to 8 named outputs, layer them on one screen, or slice one big pixel canvas across projectors and LED processors. A built-in test card checks every output.</p>
+      </article>
+      <article class="card a3">
+        <h3><span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 18C8 18 9 6 14 6h7"/><path d="M3 6h4c5 0 6 12 11 12h3" opacity=".55"/></svg></span>Precise Fades &amp; Transitions</h3>
+        <p class="dim">Separate In and Out transitions for each cue: Cut, Crossfade, Fade Through Black, Wipe and Dip to White. Pictures are blended on the GPU while the sound fades with them, and trims land on the exact frame.</p>
+      </article>
+      <article class="card a5">
+        <h3><span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/><path d="M17 15l4 3-4 3z" fill="currentColor"/></svg></span>Cue Types &amp; Show Flow</h3>
+        <p class="dim">Video, Audio, Still, Blackout, Pause and Separator cues. Each one can Loop, Auto-Continue or go to another cue when it ends. Two key profiles are built in, Enter-to-GO and Spacebar GO, and PANIC is always one key away.</p>
+      </article>
+      <article class="card a4">
+        <h3><span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3"/></svg></span>Hardware-Accelerated Engine</h3>
+        <p class="dim">Video is decoded on the GPU with libmpv and FFmpeg. QPB plays ProRes, HAP, H.264, HEVC, PNG and JPG stills, and WAV, MP3, AIFF and FLAC audio.</p>
+      </article>
+      <article class="card a7">
+        <h3><span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/><path d="M1 8a8 8 0 0 1 4-3M23 8a8 8 0 0 0-4-3" opacity=".6"/></svg></span>Web Views &amp; REST API</h3>
+        <p class="dim">Phones and stage monitors can show a live countdown and the cue sheet in any browser. Control desks and button panels can fire GO, STOP, PAUSE or PANIC over your local network.</p>
+      </article>
+      <article class="card a8">
+        <h3><span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 4h10l6 6v10H4z"/><path d="M14 4v6h6"/><path d="M8 15h8M8 18h5"/></svg></span>Portable Show Files</h3>
+        <p class="dim">Shows save as <code>.cueplay</code> files that find their media again after you move them. <span class="ui">Export Portable Bundle…</span> copies the show and every file it uses into a single folder for the show computer.</p>
+      </article>
+      <article class="card a1">
+        <h3><span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z"/><path d="M2 12h20" opacity=".5"/><path d="M5 5l14 14"/></svg></span>Offline by Design</h3>
+        <p class="dim">No sign-in, no cloud and no telemetry. QPB never needs the internet during a show. The web server only runs when you turn it on.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section" aria-labelledby="deep-title">
+  <div class="container">
+    <div class="section-head">
+      <span class="eyebrow">A closer look</span>
+      <h2 id="deep-title">Built in the control room, not the conference room</h2>
+    </div>
+
+    <div class="split">
+      <div>
+        <h3>The 3-column show control console</h3>
+        <p class="dim">The console splits roughly 28 / 48 / 24 and keeps that split as you resize. Drag a divider and it remembers your layout.</p>
+        <ul class="checks">
+          <li><strong>Cue list and transport.</strong> A big <span class="ui">GO</span>, Play/Pause, <span class="ui">■ STOP</span>, <span class="ui">◀◀ PREV</span> / <span class="ui">NEXT ▶▶</span>, a <span class="ui">Jump #</span> box, <span class="ui">⟲ LOOP</span> and <span class="ui">→ AUTO</span> toggles, and an amber-red <span class="ui">PANIC</span>.</li>
+          <li><strong>Dual timers and live preview.</strong> <span class="ui">ELAPSED</span> and <span class="ui">REMAINING</span> show broadcast <code>HH:MM:SS:FF</code> timecode. REMAINING turns amber under 30 seconds and red under 10. A waveform scrubber sits under the program monitor.</li>
+          <li><strong>Cue Inspector.</strong> Collapsible sections for general settings and colour tag, timing and loops, transitions, audio, subtitles, and output routing.</li>
+        </ul>
+      </div>
+      <div class="visual" aria-hidden="true">
+        <svg viewBox="0 0 480 270" role="presentation">
+          <rect width="480" height="270" rx="10" fill="#14161a"/>
+          <rect x="10" y="10" width="128" height="250" rx="6" fill="#1c1f24" stroke="#2f353f"/>
+          <rect x="146" y="10" width="220" height="250" rx="6" fill="#1c1f24" stroke="#2f353f"/>
+          <rect x="374" y="10" width="96" height="250" rx="6" fill="#1c1f24" stroke="#2f353f"/>
+          <rect x="18" y="18" width="54" height="40" rx="5" fill="#1fa34a"/><text x="45" y="44" fill="#04160a" font-family="system-ui,sans-serif" font-size="15" font-weight="800" text-anchor="middle">GO</text>
+          <rect x="76" y="18" width="54" height="18" rx="4" fill="#252930"/><rect x="76" y="40" width="54" height="18" rx="4" fill="#252930"/>
+          <rect x="18" y="66" width="112" height="14" rx="3" fill="#1a1c20" stroke="#3a3f48"/><text x="24" y="76" fill="#fde68a" font-family="system-ui,sans-serif" font-size="8" font-weight="700">NEXT: 4. Opening Titles</text>
+          <g font-family="system-ui,sans-serif" font-size="8" fill="#e6e9ee">
+            <rect x="18" y="88" width="112" height="26" rx="4" fill="#252930" stroke="#2f353f"/><rect x="18" y="88" width="3" height="26" fill="#22c55e"/><text x="27" y="100" font-weight="700">1  Walk-in Loop</text>
+            <rect x="18" y="118" width="112" height="26" rx="4" fill="#252930" stroke="#2f353f"/><text x="27" y="130" font-weight="700">2  House Music Bed</text>
+            <rect x="18" y="148" width="112" height="14" rx="4" fill="none" stroke="#3a3f48" stroke-dasharray="3 2"/><text x="74" y="158" text-anchor="middle" fill="#aab2bf" font-size="7" letter-spacing="1.5">ACT 1</text>
+            <rect x="18" y="166" width="112" height="26" rx="4" fill="#252930" stroke="#2f353f"/><rect x="18" y="166" width="3" height="26" fill="#facc15"/><text x="27" y="178" font-weight="700">3  Opening Titles</text>
+            <rect x="18" y="196" width="112" height="26" rx="4" fill="#252930" stroke="#2f353f"/><text x="27" y="208" font-weight="700">4  Walk-up Sting</text>
+          </g>
+          <g font-family="ui-monospace,Consolas,monospace" font-weight="700">
+            <rect x="154" y="18" width="98" height="34" rx="4" fill="#0f1114" stroke="#2f353f"/><text x="160" y="28" fill="#7d8695" font-size="6" font-family="system-ui,sans-serif" letter-spacing="1">ELAPSED</text><text x="160" y="45" fill="#e6e9ee" font-size="12">00:00:41:07</text>
+            <rect x="260" y="18" width="98" height="34" rx="4" fill="#0f1114" stroke="#2f353f"/><text x="352" y="28" fill="#7d8695" font-size="6" font-family="system-ui,sans-serif" letter-spacing="1" text-anchor="end">REMAINING</text><text x="352" y="45" fill="#f59e0b" font-size="12" text-anchor="end">00:00:22:18</text>
+          </g>
+          <rect x="154" y="60" width="204" height="115" rx="4" fill="#000"/>
+          <defs><radialGradient id="pg" cx=".3" cy=".35" r=".8"><stop offset="0" stop-color="#1d7a3c"/><stop offset=".6" stop-color="#0b1f14"/><stop offset="1" stop-color="#050607"/></radialGradient></defs>
+          <rect x="160" y="66" width="192" height="103" fill="url(#pg)"/>
+          <text x="256" y="122" fill="#fff" font-family="system-ui,sans-serif" font-size="13" font-weight="800" text-anchor="middle">Welcome</text>
+          <rect x="154" y="183" width="204" height="40" rx="4" fill="#0f1114" stroke="#2f353f"/>
+          <g fill="#3f8f5a"><rect x="160" y="196" width="2" height="16"/><rect x="165" y="192" width="2" height="24"/><rect x="170" y="198" width="2" height="12"/><rect x="175" y="190" width="2" height="28"/><rect x="180" y="195" width="2" height="18"/><rect x="185" y="193" width="2" height="22"/><rect x="190" y="199" width="2" height="10"/><rect x="195" y="191" width="2" height="26"/><rect x="200" y="196" width="2" height="16"/><rect x="205" y="194" width="2" height="20"/><rect x="210" y="190" width="2" height="28"/><rect x="215" y="197" width="2" height="14"/><rect x="220" y="192" width="2" height="24"/><rect x="225" y="195" width="2" height="18"/><rect x="230" y="198" width="2" height="12"/></g>
+          <g fill="#4b5563"><rect x="235" y="195" width="2" height="18"/><rect x="240" y="191" width="2" height="26"/><rect x="245" y="197" width="2" height="14"/><rect x="250" y="193" width="2" height="22"/><rect x="255" y="196" width="2" height="16"/><rect x="260" y="190" width="2" height="28"/><rect x="265" y="198" width="2" height="12"/><rect x="270" y="194" width="2" height="20"/><rect x="275" y="192" width="2" height="24"/><rect x="280" y="197" width="2" height="14"/><rect x="285" y="195" width="2" height="18"/><rect x="290" y="191" width="2" height="26"/><rect x="295" y="196" width="2" height="16"/><rect x="300" y="199" width="2" height="10"/><rect x="305" y="193" width="2" height="22"/><rect x="310" y="195" width="2" height="18"/><rect x="315" y="190" width="2" height="28"/><rect x="320" y="197" width="2" height="14"/><rect x="325" y="194" width="2" height="20"/><rect x="330" y="196" width="2" height="16"/><rect x="335" y="192" width="2" height="24"/><rect x="340" y="198" width="2" height="12"/><rect x="345" y="195" width="2" height="18"/></g>
+          <rect x="233" y="186" width="1.5" height="34" fill="#fff"/>
+          <g font-family="system-ui,sans-serif" font-size="6.5" font-weight="800" fill="#aab2bf" letter-spacing=".5">
+            <rect x="380" y="18" width="84" height="12" rx="2" fill="#20242a"/><text x="384" y="26">GENERAL &amp; COLOR TAG</text>
+            <rect x="380" y="62" width="84" height="12" rx="2" fill="#20242a"/><text x="384" y="70">TIMING, SPEED, LOOP</text>
+            <rect x="380" y="118" width="84" height="12" rx="2" fill="#20242a"/><text x="384" y="126">TRANSITIONS</text>
+            <rect x="380" y="160" width="84" height="12" rx="2" fill="#20242a"/><text x="384" y="168">AUDIO &amp; TRACKS</text>
+            <rect x="380" y="202" width="84" height="12" rx="2" fill="#20242a"/><text x="384" y="210">GEOMETRY / OUTPUT</text>
+          </g>
+          <g fill="#2f353f"><rect x="380" y="36" width="84" height="6" rx="2"/><rect x="380" y="46" width="60" height="6" rx="2"/><rect x="380" y="80" width="84" height="6" rx="2"/><rect x="380" y="90" width="70" height="6" rx="2"/><rect x="380" y="100" width="76" height="6" rx="2"/><rect x="380" y="136" width="84" height="6" rx="2"/><rect x="380" y="146" width="66" height="6" rx="2"/><rect x="380" y="178" width="84" height="6" rx="2"/><rect x="380" y="188" width="54" height="6" rx="2"/><rect x="380" y="220" width="84" height="6" rx="2"/><rect x="380" y="230" width="72" height="6" rx="2"/></g>
+        </svg>
+      </div>
+    </div>
+
+    <div class="split flip">
+      <div>
+        <h3>8 independent playback groups</h3>
+        <p class="dim">Each group is its own layer with its own transitions, so firing a cue replaces only what is on air <em>in that group</em>. Name the groups and colour them, and the colour follows every cue card, the group strip and the stage view.</p>
+        <ul class="checks">
+          <li><strong>Per-group stop.</strong> The group strip shows what each layer is playing, how long is left, and a ■ button that takes just that layer out.</li>
+          <li><strong>Per-group routing.</strong> Each group has its own opacity, blend mode (Normal, Additive, Multiply), stacking order, position and scale, source crop, and audio device.</li>
+          <li><strong>Linked GO.</strong> Tick <span class="ui">Fire with next cue</span> and one GO starts a chain of cues in sync, for example a background, a logo bug and a music bed together.</li>
+        </ul>
+      </div>
+      <div class="visual">
+        <div class="group-chips">
+          <span class="group-chip"><i class="g1"></i>G1 · Main Screens</span>
+          <span class="group-chip"><i class="g2"></i>G2 · Lower Thirds</span>
+          <span class="group-chip"><i class="g3"></i>G3 · Music &amp; SFX</span>
+          <span class="group-chip"><i class="g4"></i>G4 · Logo Bug</span>
+          <span class="group-chip"><i class="g5"></i>G5 · IMAG Left</span>
+          <span class="group-chip"><i class="g6"></i>G6 · IMAG Right</span>
+          <span class="group-chip"><i class="g7"></i>G7 · Confidence</span>
+          <span class="group-chip"><i class="g8"></i>G8 · Walk-in</span>
+        </div>
+        <p class="small muted">Group colours match the app's default palette. Rename and recolour them in <span class="ui">Configure Outputs…</span> → <span class="ui">Playback Groups</span>.</p>
+      </div>
+    </div>
+
+    <div class="split">
+      <div>
+        <h3>Multi-Out, Composite and Canvas modes</h3>
+        <p class="dim">Choose how the groups reach your screens. Change the mode at any time in <span class="ui">Configure Outputs…</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd>).</p>
+        <ul class="checks">
+          <li><strong>Composite.</strong> All groups are layered on one output, for picture-in-picture, lower thirds over a background, or an audio bed beside the video.</li>
+          <li><strong>Canvas / Mosaic.</strong> Groups are placed on a large pixel canvas, for example 3840×1080, which is sliced across outputs. <span class="ui">Auto-split Across Outputs</span> divides it evenly, or you set each slice by hand for an LED pixel map.</li>
+          <li><strong>Multi-Out.</strong> Each group plays full-frame on its own output, for example G1 on the LED wall, G2 on a confidence monitor and G3 on the IMAG screens.</li>
+          <li><strong>Test Card.</strong> A test pattern with an alignment grid, edge markers, a moving sync bar and each output's resolution, shown on every output with <kbd>Ctrl</kbd>+<kbd>T</kbd>.</li>
+        </ul>
+      </div>
+      <div class="visual" aria-hidden="true">
+        <svg viewBox="0 0 480 250">
+          <text x="10" y="18" fill="#aab2bf" font-family="system-ui,sans-serif" font-size="11" font-weight="700">CANVAS 3840 × 1080</text>
+          <rect x="10" y="28" width="460" height="130" rx="6" fill="#0f1114" stroke="#2f353f"/>
+          <rect x="24" y="42" width="300" height="102" rx="4" fill="#22c55e" fill-opacity=".22" stroke="#22c55e"/>
+          <text x="34" y="60" fill="#bbf7d0" font-family="system-ui,sans-serif" font-size="11" font-weight="700">G1 · Main</text>
+          <rect x="290" y="96" width="166" height="40" rx="4" fill="#3b82f6" fill-opacity=".25" stroke="#3b82f6"/>
+          <text x="300" y="120" fill="#bfdbfe" font-family="system-ui,sans-serif" font-size="11" font-weight="700">G2 · Lower third</text>
+          <line x1="240" y1="22" x2="240" y2="166" stroke="#f59e0b" stroke-dasharray="5 4" stroke-width="1.5"/>
+          <path d="M120 172v22M360 172v22" stroke="#4b5563" stroke-width="2"/>
+          <path d="M114 188l6 8 6-8M354 188l6 8 6-8" fill="none" stroke="#4b5563" stroke-width="2"/>
+          <rect x="30" y="202" width="180" height="40" rx="5" fill="#1c1f24" stroke="#2f353f"/>
+          <text x="120" y="227" fill="#e6e9ee" font-family="system-ui,sans-serif" font-size="11" font-weight="700" text-anchor="middle">Projector L · 1920×1080</text>
+          <rect x="270" y="202" width="180" height="40" rx="5" fill="#1c1f24" stroke="#2f353f"/>
+          <text x="360" y="227" fill="#e6e9ee" font-family="system-ui,sans-serif" font-size="11" font-weight="700" text-anchor="middle">Projector R · 1920×1080</text>
+        </svg>
+      </div>
+    </div>
+
+    <div class="split flip">
+      <div>
+        <h3>Precise fades, transitions and loops</h3>
+        <p class="dim">Two decks per group render off-screen and are blended on the GPU, so a crossfade is a real dissolve between two moving pictures, not a cut through black.</p>
+        <ul class="checks">
+          <li><strong>Independent In and Out transitions.</strong> Cut, Crossfade / Dissolve, Fade Through Black, Wipe Left, Wipe Right and Dip to White, each lasting from 0 to 10 seconds.</li>
+          <li><strong>Frame-accurate trims.</strong> Set Trim In and Trim Out to the frame. Loops repeat the trimmed range seamlessly.</li>
+          <li><strong>Hold times.</strong> Stills, blackouts and pauses hold for a set time and then follow on, or hold until the next GO.</li>
+          <li><strong>Auto-Continue pre-roll.</strong> The next cue is loaded ahead of time, so the crossfade finishes exactly at the out point.</li>
+          <li><strong>Speed from 10% to 400%</strong>, with pitch correction for sound.</li>
+        </ul>
+      </div>
+      <div class="visual" aria-hidden="true">
+        <svg viewBox="0 0 480 220">
+          <g font-family="system-ui,sans-serif" font-size="11" font-weight="700">
+            <text x="12" y="20" fill="#aab2bf">OUTGOING · Cue 3</text>
+            <text x="468" y="20" fill="#aab2bf" text-anchor="end">INCOMING · Cue 4</text>
+          </g>
+          <rect x="10" y="30" width="460" height="150" rx="6" fill="#0f1114" stroke="#2f353f"/>
+          <path d="M20 50H200C260 50 280 160 340 160H460" fill="none" stroke="#6b7280" stroke-width="3"/>
+          <path d="M20 160H200C260 160 280 50 340 50H460" fill="none" stroke="#22c55e" stroke-width="3"/>
+          <rect x="200" y="36" width="140" height="138" fill="#22c55e" fill-opacity=".06"/>
+          <line x1="200" y1="36" x2="200" y2="174" stroke="#3a414d" stroke-dasharray="4 3"/>
+          <line x1="340" y1="36" x2="340" y2="174" stroke="#3a414d" stroke-dasharray="4 3"/>
+          <text x="270" y="198" fill="#e6e9ee" font-family="system-ui,sans-serif" font-size="11" font-weight="700" text-anchor="middle">Crossfade · 1.50 s</text>
+          <text x="20" y="212" fill="#7d8695" font-family="system-ui,sans-serif" font-size="10">Opacity and level ramp together</text>
+        </svg>
+      </div>
+    </div>
+
+    <div class="split">
+      <div>
+        <h3>Cue types and show flow</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Cue</th><th>What GO does</th></tr></thead>
+            <tbody>
+              <tr><td><b>Video / Audio</b></td><td>Starts the file at Trim In and runs its In transition</td></tr>
+              <tr><td><b>Still</b></td><td>Brings the image in and holds it for the Hold time, or until the next GO</td></tr>
+              <tr><td><b>Blackout</b></td><td>Fades everything on air to black</td></tr>
+              <tr><td><b>Pause</b></td><td>Freezes the frame on air, then continues after its Hold</td></tr>
+              <tr><td><b>Separator</b></td><td>A section header like <code>ACT 1</code>; playback skips it</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="dim">When a cue ends, its <b>Follow Action</b> decides what happens next: <b>Stop</b>, <b>Auto-Continue</b>, <b>Loop</b> (forever or a set number of plays), or <b>Goto Cue</b>.</p>
+      </div>
+      <div>
+        <h3>Single-key GO and PANIC profiles</h3>
+        <div class="table-wrap">
+          <table class="kbd-table">
+            <thead><tr><th>Command</th><th>Default CuePlayback</th><th>Spacebar GO (Broadcast)</th></tr></thead>
+            <tbody>
+              <tr><td>GO</td><td><kbd>Enter</kbd></td><td><kbd>Space</kbd></td></tr>
+              <tr><td>Play / Pause</td><td><kbd>Space</kbd></td><td><kbd>P</kbd></td></tr>
+              <tr><td>STOP</td><td><kbd>Esc</kbd></td><td><kbd>Esc</kbd></td></tr>
+              <tr><td>Previous / Next cue</td><td><kbd>PgUp</kbd> / <kbd>PgDn</kbd></td><td><kbd>↑</kbd> / <kbd>↓</kbd></td></tr>
+              <tr><td>PANIC</td><td><kbd>F12</kbd> or <kbd>Shift</kbd>+<kbd>Esc</kbd></td><td><kbd>F12</kbd> or <kbd>Shift</kbd>+<kbd>Esc</kbd></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="small muted">Press STOP or PANIC twice to cut instead of fading. PANIC works even while you're typing in a field. To make your own profile, duplicate a built-in one and change any key.</p>
+      </div>
+    </div>
+
+    <div class="split flip">
+      <div>
+        <h3>Hardware-accelerated engine</h3>
+        <ul class="checks">
+          <li><strong>GPU decoding</strong> through libmpv where the hardware supports it, with automatic fallback to the CPU.</li>
+          <li><strong>Formats:</strong> MP4, MOV, MKV, MXF, AVI, WebM, MPEG-TS and WMV, including ProRes, HAP, H.264 and HEVC. Stills as PNG, JPG, TIFF, BMP, GIF and WebP. Audio as WAV, MP3, AIFF, FLAC, M4A/AAC, Ogg and Opus.</li>
+          <li><strong>Multi-track audio:</strong> turn on any embedded audio stream, set its gain up to 200% or mute it, and send it to a specific audio device.</li>
+          <li><strong>Subtitles:</strong> embedded tracks, or external <code>.srt</code>, <code>.ass</code>, <code>.ssa</code> and <code>.vtt</code> files, drawn into the output.</li>
+          <li><strong>Laptop-friendly:</strong> when nothing is playing, the engine goes idle. Thumbnails and waveforms are made in the background at low priority.</li>
+        </ul>
+      </div>
+      <div class="visual">
+        <h4 class="dim small">Media Info · LIVE</h4>
+        <div class="table-wrap">
+          <table>
+            <tbody>
+              <tr><td class="muted">Status</td><td>Playing</td></tr>
+              <tr><td class="muted">Decode</td><td>GPU (hardware decoding)</td></tr>
+              <tr><td class="muted">Output fps</td><td>29.97</td></tr>
+              <tr><td class="muted">Dropped frames</td><td>0</td></tr>
+              <tr><td class="muted">Live audio</td><td>48 kHz · stereo</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="small muted">Example values. The live panel in the app shows the real figures for whatever is on air.</p>
+      </div>
+    </div>
+
+    <div class="split">
+      <div>
+        <h3>Web views and REST API</h3>
+        <p class="dim">Turn on <span class="ui">Web Server (Countdown · Playlist · REST API)</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd>), and any phone, tablet or stage monitor on your network can open:</p>
+        <ul class="checks">
+          <li><strong><code>/countdown</code></strong>: a large stage timer showing the cue on air, the time remaining and the next cue.</li>
+          <li><strong><code>/playlist</code></strong>: the live cue sheet, read-only.</li>
+          <li><strong>REST commands</strong> for control desks and programmable button panels. They can be turned off, protected with an API key, or limited to this computer.</li>
+        </ul>
+        <p class="small muted">The server is off by default. When it's off, nothing listens on the network.</p>
+      </div>
+      <div>
+        <div class="api-list" role="list" aria-label="REST API endpoints">
+          <div role="listitem"><span class="m get">GET</span>/api/status</div>
+          <div role="listitem"><span class="m get">GET</span>/api/cues</div>
+          <div role="listitem"><span class="m post">POST</span>/api/go</div>
+          <div role="listitem"><span class="m post">POST</span>/api/stop</div>
+          <div role="listitem"><span class="m post">POST</span>/api/pause</div>
+          <div role="listitem"><span class="m post">POST</span>/api/panic</div>
+          <div role="listitem"><span class="m post">POST</span>/api/cue/{number}/go</div>
+          <div role="listitem"><span class="m post">POST</span>/api/group/{id}/stop</div>
+        </div>
+        <pre><code>curl -X POST http://192.168.1.20:8770/api/go \
+     -H "X-API-Key: your-key"</code></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section section-alt" id="first-launch" aria-labelledby="first-title">
+  <div class="container">
+    <div class="section-head">
+      <span class="eyebrow">First launch</span>
+      <h2 id="first-title">Opening QPB for the first time</h2>
+      <p class="lead">CuePlayback 1.0 isn't code-signed yet, so Windows and macOS each ask you to confirm once before the first launch. After that it opens normally.</p>
+    </div>
+    <div class="first-launch">
+      <div class="card a2">
+        <h3>Windows: SmartScreen</h3>
+        <ol class="steps">
+          <li>Run <code>CuePlayback.exe</code>, or the copy inside the portable <code>.zip</code> folder.</li>
+          <li>If <b>“Windows protected your PC”</b> appears, click <b>More info</b>.</li>
+          <li>Click <b>Run anyway</b>. Windows only asks the first time.</li>
+        </ol>
+        <p class="small muted">The single-file <code>.exe</code> unpacks itself each time it starts, which takes a few seconds. For the fastest start on a show machine, use the portable <code>.zip</code>.</p>
+      </div>
+      <div class="card a1">
+        <h3>macOS: Gatekeeper</h3>
+        <ol class="steps">
+          <li>Open the <code>.dmg</code> and drag <b>CuePlayback</b> to <b>Applications</b>.</li>
+          <li>In Applications, <b>Control-click (right-click) CuePlayback → Open</b>, then click <b>Open</b> in the dialog.</li>
+          <li>On an Apple silicon Mac, accept the prompt to install <b>Rosetta</b> if it appears.</li>
+        </ol>
+        <p class="small muted">If macOS still blocks it, go to <b>System Settings → Privacy &amp; Security</b> and click <b>Open Anyway</b>.</p>
+      </div>
+    </div>
+    <p class="center"><a href="manual.html#ch1">Read the full installation chapter →</a></p>
+  </div>
+</section>
+
+<section class="cta-bar" aria-labelledby="cta-title">
+  <div class="container cta-inner">
+    <div>
+      <h2 id="cta-title">Ready for your next show?</h2>
+      <p>Download CuePlayback (QPB). Build a cue list in minutes and run it with one key.</p>
+    </div>
+    <div>
+      <div class="download-group" data-download-group>
+  <a class="btn btn-download btn-primary" data-platform="windows" data-asset="CuePlayback.exe" href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback.exe">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg><span class="lbl">Download for Windows<small>Windows 10 &amp; 11 · 64-bit · .exe<span data-asset-size="CuePlayback.exe"></span></small></span>
+  </a>
+  <a class="btn btn-download" data-platform="macos" data-asset="CuePlayback-macOS.dmg" href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback-macOS.dmg">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg><span class="lbl">Download for macOS<small>macOS 12+ · Intel &amp; Apple Silicon · .dmg<span data-asset-size="CuePlayback-macOS.dmg"></span></small></span>
+  </a>
+</div>
+<p class="download-note" data-platform-note="windows" aria-live="polite"></p>
+<p class="download-note" data-platform-note="macos" aria-live="polite"></p>
+<div class="download-meta" id="cta-download-meta">
+  <span class="badge badge-version"><span class="dot" aria-hidden="true"></span><span data-release-version>Latest release</span></span>
+  <span data-release-date></span>
+  <span><a data-asset="CuePlayback-Windows-x64.zip" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback-Windows-x64.zip">Windows portable .zip</a><span data-asset-size="CuePlayback-Windows-x64.zip"></span></span>
+  <span><a data-asset="SHA256SUMS-Windows.txt" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/SHA256SUMS-Windows.txt">SHA-256 (Windows)</a></span>
+  <span><a data-asset="SHA256SUMS-macOS.txt" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/SHA256SUMS-macOS.txt">SHA-256 (macOS)</a></span>
+  <span><a href="manual.html#ch1">Install guide</a></span>
+</div>
+    </div>
+  </div>
+</section>
+</main>
+<footer class="site-footer">
+  <div class="container footer-grid">
+    <div class="footer-brand">
+      <img src="assets/img/cueplayback-logo.svg" alt="CuePlayback (QPB)" width="146" height="34">
+      <p>CuePlayback, or QPB, is frame-accurate video and audio cue playback for live events on Windows and macOS.</p>
+      <span class="badge badge-version"><span class="dot" aria-hidden="true"></span><span data-release-version>Latest release</span></span>
+    </div>
+    <nav aria-label="Product">
+      <h2>Product</h2>
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="index.html#features">Features</a></li>
+        <li><a href="index.html#download">Download</a></li>
+      </ul>
+    </nav>
+    <nav aria-label="Learn">
+      <h2>Learn</h2>
+      <ul>
+        <li><a href="manual.html">User Manual</a></li>
+        <li><a href="docs.html">Docs &amp; FAQs</a></li>
+      </ul>
+    </nav>
+    <nav aria-label="Company">
+      <h2>Company</h2>
+      <ul>
+        <li><a href="contact.html">Contact</a></li>
+        <li><a href="mailto:admin@610-ventures.com">admin@610-ventures.com</a></li>
+      </ul>
+    </nav>
+    <nav aria-label="Legal">
+      <h2>Legal</h2>
+      <ul>
+        <li><a href="privacy.html">Privacy Policy</a></li>
+        <li><a href="terms.html">Terms of Service</a></li>
+        <li><a href="eula.html">EULA</a></li>
+      </ul>
+    </nav>
+  </div>
+  <div class="container footer-bottom">
+    <p>&copy; <span data-year>2026</span> 610 Ventures LLC. All rights reserved.</p>
+    <p class="ownership">CuePlayback (QPB) is owned and operated by <a href="https://610-ventures.com" rel="noopener">610 Ventures LLC</a>.</p>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docs & FAQs — CuePlayback (QPB)</title>
+<meta name="description" content="CuePlayback (QPB) quickstart and answers to common questions: CuePlayback vs. QPB, system requirements, supported codecs, offline operation, free and subscription plans, multi-screen outputs and troubleshooting.">
+<link rel="canonical" href="https://cueplayback.net/docs.html">
+<meta name="theme-color" content="#0e1013">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="CuePlayback (QPB)">
+<meta property="og:title" content="Docs & FAQs — CuePlayback (QPB)">
+<meta property="og:description" content="CuePlayback (QPB) quickstart and answers to common questions: CuePlayback vs. QPB, system requirements, supported codecs, offline operation, free and subscription plans, multi-screen outputs and troubleshooting.">
+<meta property="og:url" content="https://cueplayback.net/docs.html">
+<meta property="og:image" content="https://cueplayback.net/assets/img/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.ico" sizes="16x16 24x24 32x32 48x48 64x64 128x128 256x256">
+<link rel="icon" href="assets/img/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="icon" href="assets/img/icon-512.png" type="image/png" sizes="512x512">
+<link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
+<link rel="stylesheet" href="assets/css/style.css">
+<script src="assets/js/main.js" defer></script>
+<script src="assets/js/releases.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand" href="index.html" aria-label="CuePlayback (QPB) home">
+      <img class="screen-only" src="assets/img/cueplayback-logo.svg" alt="CuePlayback (QPB)" width="163" height="38">
+      <img class="print-only" src="assets/img/cueplayback-logo-on-light.svg" alt="" width="163" height="38">
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav"><span class="bars" aria-hidden="true"></span>Menu</button>
+    <nav id="site-nav" class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="index.html#features">Features</a></li>
+        <li><a href="manual.html">User Manual</a></li>
+        <li><a href="docs.html" aria-current="page">Docs &amp; FAQs</a></li>
+        <li><a href="contact.html">Contact</a></li>
+        <li><a class="btn btn-primary btn-sm" href="index.html#download">Download</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="page-hero">
+  <div class="container">
+    <span class="eyebrow">Documentation</span>
+    <h1>Quickstart &amp; FAQs</h1>
+    <p class="lead">Short answers about CuePlayback (QPB). For step-by-step instructions, see the <a href="manual.html">User Manual</a>.</p>
+  </div>
+</section>
+
+<div class="container docs-layout">
+  <div>
+    <section aria-labelledby="qs-title" class="callout">
+      <h2 id="qs-title" class="h3-size">Quickstart: your first show in five minutes</h2>
+      <ol class="steps">
+        <li><b>Install and open QPB.</b> <a href="index.html#download">Download</a> it, then confirm the first launch: on Windows choose <b>More info → Run anyway</b>; on a Mac, Control-click → <b>Open</b>.</li>
+        <li><b>Add media.</b> Drag clips, stills and audio into the cue list, or use <span class="ui">＋Media</span> (<kbd>Ctrl</kbd>+<kbd>I</kbd>).</li>
+        <li><b>Pick an output.</b> In the centre column, choose your projector or second display in the <span class="ui">→</span> selector. With only one screen, use <span class="ui">Windowed (Test Mode)</span>.</li>
+        <li><b>Shape the cues.</b> Select a cue and set its In and Out transitions, trim points and Follow Action in the inspector.</li>
+        <li><b>Run it.</b> Press <kbd>Enter</kbd> for GO (<kbd>Space</kbd> in the Spacebar GO profile). <kbd>Esc</kbd> stops; <kbd>F12</kbd> is PANIC. Save with <kbd>Ctrl</kbd>+<kbd>S</kbd>.</li>
+      </ol>
+    </section>
+
+    <h2 id="faq">Frequently asked questions</h2>
+    <div class="search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <label class="visually-hidden" for="faq-search">Search the FAQs</label>
+      <input id="faq-search" type="search" placeholder="Search questions, e.g. “ProRes”, “second screen”, “offline”" autocomplete="off">
+    </div>
+    <div class="filters" role="group" aria-label="Filter FAQs by topic">
+      <button type="button" class="filter" data-topic="all" aria-pressed="true">All</button>
+      <button type="button" class="filter" data-topic="general" aria-pressed="false">General</button>
+      <button type="button" class="filter" data-topic="install" aria-pressed="false">Install &amp; requirements</button>
+      <button type="button" class="filter" data-topic="media" aria-pressed="false">Media &amp; codecs</button>
+      <button type="button" class="filter" data-topic="outputs" aria-pressed="false">Outputs</button>
+      <button type="button" class="filter" data-topic="plans" aria-pressed="false">Plans &amp; licensing</button>
+      <button type="button" class="filter" data-topic="trouble" aria-pressed="false">Troubleshooting</button>
+    </div>
+    <p class="small muted" id="faq-count" aria-live="polite"></p>
+
+    <details class="faq" id="faq-qpb" data-topic="general">
+      <summary>Are “CuePlayback” and “QPB” the same product?<span class="tag">General</span></summary>
+      <div class="faq-body">
+        <p>Yes. <b>CuePlayback</b> is the full name and <b>QPB</b> is its short name. The <code>qpb</code> mark is the app icon. Both names mean the same desktop app, made by 610 Ventures LLC, and the same website, cueplayback.net.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-what" data-topic="general">
+      <summary>What is CuePlayback used for?<span class="tag">General</span></summary>
+      <div class="faq-body">
+        <p>It plays video, stills and audio as a numbered cue list for live events: conferences, award shows, theatre, worship, concerts, broadcast rooms and trade-show stands. An operator presses GO to move through the show. Each cue has its own transitions, trims, loop and follow behaviour, and can go to its own screen or layer.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-requirements" data-topic="install">
+      <summary>What are the Windows and macOS system requirements?<span class="tag">Install</span></summary>
+      <div class="faq-body">
+        <ul>
+          <li><b>Windows:</b> Windows 10 or 11, 64-bit (Intel or AMD).</li>
+          <li><b>macOS:</b> macOS 12 Monterey or later, on an Intel Mac or on Apple silicon through Rosetta 2. macOS offers to install Rosetta at first launch.</li>
+          <li><b>Graphics:</b> a GPU with current drivers and OpenGL 3.2. Video is decoded on the GPU when it supports the codec, and on the CPU otherwise.</li>
+          <li><b>Storage:</b> at least 1 GB free for the app. Keep media on a fast local SSD.</li>
+        </ul>
+        <p>The download includes everything else, including the video engine and FFmpeg.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-unsigned" data-topic="install trouble">
+      <summary>Windows says “Windows protected your PC” or macOS won't open the app. Is it safe?<span class="tag">Install</span></summary>
+      <div class="faq-body">
+        <p>CuePlayback 1.0 isn't code-signed or notarized yet, so both systems ask you to confirm the first launch:</p>
+        <ul>
+          <li><b>Windows SmartScreen:</b> click <b>More info → Run anyway</b>.</li>
+          <li><b>macOS Gatekeeper:</b> Control-click the app in Applications → <b>Open</b> → <b>Open</b>. Or go to <b>System Settings → Privacy &amp; Security → Open Anyway</b>.</li>
+        </ul>
+        <p>Download only from cueplayback.net. To verify a download, compare its SHA-256 checksum with the <code>SHA256SUMS</code> file published with each release. See <a href="manual.html#ch1">Chapter 1</a>.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-exe-zip" data-topic="install">
+      <summary>Should I use the .exe or the portable .zip on Windows?<span class="tag">Install</span></summary>
+      <div class="faq-body">
+        <p>Both contain the same app. The single <code>.exe</code> is the most convenient, but it unpacks itself each time it starts, so it opens a few seconds slower. The portable <code>.zip</code> is a folder you extract once. It starts fastest, so we recommend it for show computers. Neither one changes system settings.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-codecs" data-topic="media">
+      <summary>Which video and audio codecs and file types are supported?<span class="tag">Media</span></summary>
+      <div class="faq-body">
+        <ul>
+          <li><b>Video:</b> .mp4, .m4v, .mov, .mkv, .avi, .mxf, .webm, .mpg/.mpeg, .wmv and .ts, with codecs including ProRes, HAP, H.264/AVC and H.265/HEVC.</li>
+          <li><b>Stills:</b> .png, .jpg/.jpeg, .bmp, .tif/.tiff, .gif and .webp.</li>
+          <li><b>Audio:</b> .wav, .mp3, .aif/.aiff, .flac, .m4a/.aac, .ogg and .opus.</li>
+          <li><b>Subtitles:</b> embedded tracks, or .srt, .ass, .ssa and .vtt files.</li>
+        </ul>
+        <p>H.264 and HEVC are usually decoded on the GPU. ProRes and HAP are decoded on the CPU by FFmpeg. For smooth 4K or many layers at once, check the Dropped frames count in <span class="ui">Media Info</span> during rehearsal.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-accuracy" data-topic="media">
+      <summary>How accurate are trims, seeks and fades?<span class="tag">Media</span></summary>
+      <div class="faq-body">
+        <p>Trim In and Trim Out land on the exact frame, and releasing the scrubber does a frame-accurate seek. Timers show <code>HH:MM:SS:FF</code> at the media's frame rate. Fades and transitions are drawn on the GPU every output frame. With Auto-Continue, the next cue is loaded ahead of time so a crossfade ends exactly at the out point.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-offline" data-topic="general">
+      <summary>Does CuePlayback need an internet connection during a show?<span class="tag">General</span></summary>
+      <div class="faq-body">
+        <p><b>No.</b> CuePlayback runs entirely on your computer. There's no sign-in, no licence check during playback, and no telemetry. The only network feature is the optional local web server for stage timers and the REST API. It's off unless you turn it on, and it doesn't need the internet either. We recommend a show computer that's disconnected from the internet or on a closed production network.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-plans" data-topic="plans">
+      <summary>Is CuePlayback free? How do the monthly and annual subscriptions work?<span class="tag">Plans</span></summary>
+      <div class="faq-body">
+        <p>You can download and evaluate CuePlayback for free. We're preparing paid <b>monthly</b> and <b>annual</b> subscription plans for larger productions. The free version will stay available for evaluation, with limited capacity.</p>
+        <p>The features, capacity limits and prices of each plan will be published on cueplayback.net before any plan goes on sale. No one is charged without first choosing a plan. The <a href="terms.html">Terms of Service</a> explain renewal, cancellation and refunds, and the <a href="eula.html">EULA</a> explains how many computers each plan covers.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-cancel" data-topic="plans">
+      <summary>Can I cancel a subscription, and what happens to my shows?<span class="tag">Plans</span></summary>
+      <div class="faq-body">
+        <p>Subscriptions renew automatically until you cancel. Cancelling stops the next renewal, and paid features stay available until the end of the period you've paid for. Your show files belong to you and are stored on your own computers, so they keep opening in CuePlayback after a subscription ends, within the limits of the free version. See <a href="terms.html#renewal">Terms §5</a>.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-machines" data-topic="plans">
+      <summary>How many computers can I install CuePlayback on?<span class="tag">Plans</span></summary>
+      <div class="faq-body">
+        <p>You can install the free version on any computers you use. Each paid plan covers the number of computers (seats) shown for that plan, and you can move a seat from one computer to another. A backup show computer is allowed when it doesn't run a show at the same time as the main one. Full details are in the <a href="eula.html#seats">EULA</a>.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-outputs" data-topic="outputs">
+      <summary>How many screens can CuePlayback drive?<span class="tag">Outputs</span></summary>
+      <div class="faq-body">
+        <p>You can have up to <b>8 outputs</b>. Each one is a full-screen window on a display, projector or LED processor input, or a floating window for testing. Up to <b>8 playback groups</b> can be routed to them in three modes:</p>
+        <ul>
+          <li><b>Composite:</b> all groups layered on one output.</li>
+          <li><b>Canvas / Mosaic:</b> one large pixel canvas sliced across outputs.</li>
+          <li><b>Multi-Out:</b> each group on its own output.</li>
+        </ul>
+        <p>How many full-resolution outputs you can run smoothly depends on your GPU. See <a href="manual.html#ch7">Chapter 7</a>.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-single-screen" data-topic="outputs">
+      <summary>Can I use CuePlayback with only one screen?<span class="tag">Outputs</span></summary>
+      <div class="faq-body">
+        <p>Yes. Choose <span class="ui">Windowed (Test Mode)</span> and the output opens as a movable window beside the console. That's ideal for building and rehearsing a show on a laptop. When you connect a second display later, pick it in the <span class="ui">→</span> selector.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-sdi" data-topic="outputs">
+      <summary>Does CuePlayback output SDI?<span class="tag">Outputs</span></summary>
+      <div class="faq-body">
+        <p>The app has settings for DeckLink SDI cards (<span class="ui">Blackmagic DeckLink Playout…</span>), but the standard download doesn't include the driver bridge those cards need. Today, use your GPU's HDMI or DisplayPort outputs, or a converter. Ask us through the <a href="contact.html">contact page</a> if SDI playout matters for your productions.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-remote" data-topic="general outputs">
+      <summary>Can I control CuePlayback remotely?<span class="tag">General</span></summary>
+      <div class="faq-body">
+        <p>Yes, over your local network. Turn on <span class="ui">Web Server (Countdown · Playlist · REST API)</span>. Any browser can then open <code>/countdown</code> and <code>/playlist</code>, and show-control systems or programmable button panels can send <code>POST /api/go</code>, <code>/api/stop</code>, <code>/api/pause</code>, <code>/api/panic</code> and more. You can protect commands with an API key. See <a href="manual.html#ch9">Chapter 9</a>.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-no-video" data-topic="trouble">
+      <summary>The console says the video engine wasn't found, or nothing plays.<span class="tag">Troubleshooting</span></summary>
+      <div class="faq-body">
+        <p>The official downloads include the video engine (libmpv). If the banner appears, the download or extraction is probably incomplete. Download it again from cueplayback.net and check the SHA-256 checksum. If you're using the portable .zip, extract the <em>whole</em> folder before running it. <span class="ui">Help</span> → <span class="ui">Video Engine (libmpv) Setup…</span> shows where CuePlayback looked.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-drop" data-topic="trouble">
+      <summary>I can't drag files into the cue list on Windows.<span class="tag">Troubleshooting</span></summary>
+      <div class="faq-body">
+        <p>Windows blocks drag and drop from Explorer into apps running <b>as Administrator</b>, and CuePlayback shows a warning when that happens. Start CuePlayback normally, or add files with <span class="ui">＋Media</span>.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-stutter" data-topic="trouble media">
+      <summary>Playback stutters or drops frames.<span class="tag">Troubleshooting</span></summary>
+      <div class="faq-body">
+        <ul>
+          <li>Open <span class="ui">Media Info</span> and check <b>Decode</b> (GPU or CPU) and <b>Dropped frames</b> while the cue plays.</li>
+          <li>Update your graphics driver. On laptops, plug in the charger and choose a high-performance power mode.</li>
+          <li>Close other copies of CuePlayback and other heavy apps.</li>
+          <li>Very high-bitrate files (4K ProRes, for example) need a fast SSD and a strong CPU. Converting them to H.264 or HEVC lets the GPU do the work.</li>
+          <li>Use the test card's moving sync bar to check each output for tearing.</li>
+        </ul>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-missing" data-topic="trouble">
+      <summary>My show opens but cues are flagged as missing media.<span class="tag">Troubleshooting</span></summary>
+      <div class="faq-body">
+        <p>CuePlayback stores each media path both as a full path and relative to the show file. If you moved only the <code>.cueplay</code> file, move its media alongside it as well. To avoid this altogether, use <span class="ui">Export Portable Bundle…</span>: it puts the show and all its media in one folder that you can copy anywhere.</p>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-web-unreachable" data-topic="trouble">
+      <summary>Phones can't open the countdown page.<span class="tag">Troubleshooting</span></summary>
+      <div class="faq-body">
+        <ul>
+          <li>Check that the web server is on: the status bar shows its port.</li>
+          <li>In <span class="ui">Show Control Settings…</span> → <span class="ui">Web &amp; API</span>, <span class="ui">Listen on</span> must be <span class="ui">All network interfaces (stage / FOH devices)</span>.</li>
+          <li>The phone must be on the same network. Use an address listed under <span class="ui">Addresses</span>.</li>
+          <li>Allow CuePlayback through the operating system's firewall when it asks, and check that port 8770 isn't blocked.</li>
+        </ul>
+      </div>
+    </details>
+
+    <details class="faq" id="faq-data" data-topic="general plans">
+      <summary>What data does CuePlayback collect?<span class="tag">General</span></summary>
+      <div class="faq-body">
+        <p>The desktop app sends us nothing: no analytics, no telemetry and no crash uploads. It keeps a local log and caches on your computer only. The <a href="privacy.html">Privacy Policy</a> covers the website and how subscription accounts are handled.</p>
+      </div>
+    </details>
+
+    <p class="no-results">No questions match your search. Try another word, or <a href="contact.html">ask us directly</a>.</p>
+  </div>
+
+  <aside class="side-card" aria-label="Help resources">
+    <div class="card a2">
+      <h3>User Manual</h3>
+      <p class="dim">Ten step-by-step chapters, from installation to portable show bundles.</p>
+      <p><a class="btn btn-sm" href="manual.html">Open the manual</a></p>
+    </div>
+    <div class="card a1">
+      <h3>Get the latest version</h3>
+      <p class="dim">Current release: <b data-release-version>Latest release</b></p>
+      <p><a class="btn btn-primary btn-sm" href="index.html#download">Downloads</a></p>
+    </div>
+    <div class="card a3">
+      <h3>Still need help?</h3>
+      <p class="dim">Email <a href="mailto:admin@610-ventures.com">admin@610-ventures.com</a> or use the <a href="contact.html">contact form</a>. Include your operating system and CuePlayback version.</p>
+    </div>
+  </aside>
+</div>
+</main>
+<footer class="site-footer">
+  <div class="container footer-grid">
+    <div class="footer-brand">
+      <img src="assets/img/cueplayback-logo.svg" alt="CuePlayback (QPB)" width="146" height="34">
+      <p>CuePlayback, or QPB, is frame-accurate video and audio cue playback for live events on Windows and macOS.</p>
+      <span class="badge badge-version"><span class="dot" aria-hidden="true"></span><span data-release-version>Latest release</span></span>
+    </div>
+    <nav aria-label="Product">
+      <h2>Product</h2>
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="index.html#features">Features</a></li>
+        <li><a href="index.html#download">Download</a></li>
+      </ul>
+    </nav>
+    <nav aria-label="Learn">
+      <h2>Learn</h2>
+      <ul>
+        <li><a href="manual.html">User Manual</a></li>
+        <li><a href="docs.html">Docs &amp; FAQs</a></li>
+      </ul>
+    </nav>
+    <nav aria-label="Company">
+      <h2>Company</h2>
+      <ul>
+        <li><a href="contact.html">Contact</a></li>
+        <li><a href="mailto:admin@610-ventures.com">admin@610-ventures.com</a></li>
+      </ul>
+    </nav>
+    <nav aria-label="Legal">
+      <h2>Legal</h2>
+      <ul>
+        <li><a href="privacy.html">Privacy Policy</a></li>
+        <li><a href="terms.html">Terms of Service</a></li>
+        <li><a href="eula.html">EULA</a></li>
+      </ul>
+    </nav>
+  </div>
+  <div class="container footer-bottom">
+    <p>&copy; <span data-year>2026</span> 610 Ventures LLC. All rights reserved.</p>
+    <p class="ownership">CuePlayback (QPB) is owned and operated by <a href="https://610-ventures.com" rel="noopener">610 Ventures LLC</a>.</p>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CuePlayback (QPB) User Manual — Operator Guide & Video Walkthrough</title>
+<meta name="description" content="The complete CuePlayback (QPB) operator manual: installation, the 3-column console, building a show, transport keys, fades and loops, playback groups, outputs and canvas mode, waveform trimming, the REST API, and show files.">
+<link rel="canonical" href="https://cueplayback.net/manual.html">
+<meta name="theme-color" content="#0e1013">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="CuePlayback (QPB)">
+<meta property="og:title" content="CuePlayback (QPB) User Manual — Operator Guide & Video Walkthrough">
+<meta property="og:description" content="The complete CuePlayback (QPB) operator manual: installation, the 3-column console, building a show, transport keys, fades and loops, playback groups, outputs and canvas mode, waveform trimming, the REST API, and show files.">
+<meta property="og:url" content="https://cueplayback.net/manual.html">
+<meta property="og:image" content="https://cueplayback.net/assets/img/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.ico" sizes="16x16 24x24 32x32 48x48 64x64 128x128 256x256">
+<link rel="icon" href="assets/img/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="icon" href="assets/img/icon-512.png" type="image/png" sizes="512x512">
+<link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
+<link rel="stylesheet" href="assets/css/style.css">
+<script src="assets/js/main.js" defer></script>
+<script src="assets/js/releases.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand" href="index.html" aria-label="CuePlayback (QPB) home">
+      <img class="screen-only" src="assets/img/cueplayback-logo.svg" alt="CuePlayback (QPB)" width="163" height="38">
+      <img class="print-only" src="assets/img/cueplayback-logo-on-light.svg" alt="" width="163" height="38">
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav"><span class="bars" aria-hidden="true"></span>Menu</button>
+    <nav id="site-nav" class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="index.html#features">Features</a></li>
+        <li><a href="manual.html" aria-current="page">User Manual</a></li>
+        <li><a href="docs.html">Docs &amp; FAQs</a></li>
+        <li><a href="contact.html">Contact</a></li>
+        <li><a class="btn btn-primary btn-sm" href="index.html#download">Download</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="page-hero">
+  <div class="container">
+    <span class="eyebrow">User Manual · CuePlayback 1.0</span>
+    <h1>CuePlayback (QPB) Operator Manual</h1>
+    <p class="lead">Ten chapters that take you from download to a finished, portable show. Each chapter ends with a <b>shot list</b>, the outline for that episode of our video walkthrough series. Menu names, buttons and keys are written exactly as they appear in the app, like <span class="ui">Configure Outputs…</span> and <kbd>Enter</kbd>.</p>
+    <p class="updated">On macOS, menu shortcuts shown as <kbd>Ctrl</kbd> use <kbd>⌘</kbd>, and <kbd>Enter</kbd> is <kbd>Return</kbd>. Some Mac keyboards need <kbd>fn</kbd> for <kbd>F12</kbd>, <kbd>PgUp</kbd> and <kbd>PgDn</kbd>.</p>
+  </div>
+</section>
+
+<div class="container manual-layout">
+  <nav class="toc" aria-label="Manual chapters">
+    <h2>Chapters</h2>
+    <ol>
+      <li><a href="#ch1"><span class="n">01</span>Installation &amp; First Launch</a></li>
+      <li><a href="#ch2"><span class="n">02</span>Touring the 3-Column Console</a></li>
+      <li><a href="#ch3"><span class="n">03</span>Building Your Show Playlist</a></li>
+      <li><a href="#ch4"><span class="n">04</span>Playback &amp; Transport Controls</a></li>
+      <li><a href="#ch5"><span class="n">05</span>Fades, Transitions, Loops &amp; Auto-Follow</a></li>
+      <li><a href="#ch6"><span class="n">06</span>Working with the 8 Playback Groups</a></li>
+      <li><a href="#ch7"><span class="n">07</span>Outputs, Multi-Out &amp; Canvas Mode</a></li>
+      <li><a href="#ch8"><span class="n">08</span>Waveforms, Trim Points &amp; Media Info</a></li>
+      <li><a href="#ch9"><span class="n">09</span>Remote Control: Web &amp; REST API</a></li>
+      <li><a href="#ch10"><span class="n">10</span>Saving, Loading &amp; Packaging Shows</a></li>
+    </ol>
+  </nav>
+
+  <div class="prose">
+    <details class="toc-mobile">
+      <summary>Chapters</summary>
+      <ol>
+        <li><a href="#ch1">1. Installation &amp; First Launch</a></li>
+        <li><a href="#ch2">2. Touring the 3-Column Console</a></li>
+        <li><a href="#ch3">3. Building Your Show Playlist</a></li>
+        <li><a href="#ch4">4. Playback &amp; Transport Controls</a></li>
+        <li><a href="#ch5">5. Fades, Transitions, Loops &amp; Auto-Follow</a></li>
+        <li><a href="#ch6">6. Working with the 8 Playback Groups</a></li>
+        <li><a href="#ch7">7. Outputs, Multi-Out &amp; Canvas Mode</a></li>
+        <li><a href="#ch8">8. Waveforms, Trim Points &amp; Media Info</a></li>
+        <li><a href="#ch9">9. Remote Control: Web &amp; REST API</a></li>
+        <li><a href="#ch10">10. Saving, Loading &amp; Packaging Shows</a></li>
+      </ol>
+    </details>
+
+    <!-- ===================================================== CHAPTER 1 -->
+    <article class="chapter" id="ch1" aria-labelledby="ch1-title">
+      <header><span class="chapter-no">CHAPTER 01</span><h2 id="ch1-title">Installation &amp; First Launch (Windows &amp; macOS)</h2></header>
+
+      <h3 id="ch1-1"><span class="sn">1.1</span>System requirements</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th></th><th>Windows</th><th>macOS</th></tr></thead>
+          <tbody>
+            <tr><td>Operating system</td><td>Windows 10 or 11, 64-bit</td><td>macOS 12 Monterey or later</td></tr>
+            <tr><td>Processor</td><td>64-bit Intel or AMD</td><td>Intel, or Apple silicon through Rosetta 2</td></tr>
+            <tr><td>Graphics</td><td colspan="2">A GPU with current drivers and OpenGL 3.2 support. Hardware video decoding is used when the GPU supports the codec.</td></tr>
+            <tr><td>Displays</td><td colspan="2">One display runs the console. Each extra display, projector or LED processor can be an output. A single screen works too, using windowed test mode.</td></tr>
+            <tr><td>Storage</td><td colspan="2">At least 1 GB free for the app, plus your media. Keep show media on a fast local SSD.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Everything CuePlayback needs is in the download, including the video engine (libmpv) and FFmpeg for thumbnails, waveforms and media info. You don't need to install Python, mpv or codecs separately.</p>
+
+      <h3 id="ch1-2"><span class="sn">1.2</span>Installing on Windows</h3>
+      <p>There are two Windows downloads. Choose either:</p>
+      <ul>
+        <li><b><code>CuePlayback.exe</code></b>: one file you can run from anywhere. It unpacks itself to a temporary folder each time it starts, so it takes a few seconds longer to open.</li>
+        <li><b><code>CuePlayback-Windows-x64.zip</code></b> (portable): extract the folder anywhere, for example <code>C:\CuePlayback</code>, and run <code>CuePlayback.exe</code> inside it. It starts fastest, so use this one on show machines.</li>
+      </ul>
+      <p>On first launch, Windows SmartScreen may say <b>“Windows protected your PC”</b> because this release isn't code-signed yet. Click <b>More info</b>, then <b>Run anyway</b>.</p>
+      <p>To check that your download is intact, compare its SHA-256 checksum with <code>SHA256SUMS-Windows.txt</code> from the same release:</p>
+      <pre><code>Get-FileHash .\CuePlayback.exe -Algorithm SHA256</code></pre>
+
+      <h3 id="ch1-3"><span class="sn">1.3</span>Installing on macOS</h3>
+      <ol>
+        <li>Open <code>CuePlayback-macOS.dmg</code> and drag <b>CuePlayback</b> onto the <b>Applications</b> shortcut.</li>
+        <li>The first time, open it from Applications with <b>Control-click (right-click) → Open</b>, then click <b>Open</b>. This release isn't notarized yet. If macOS still refuses, go to <b>System Settings → Privacy &amp; Security</b> and click <b>Open Anyway</b>.</li>
+        <li>On a Mac with Apple silicon, macOS offers to install <b>Rosetta</b> the first time. Accept it. The 1.0 app is an Intel build, and hardware video decoding still works through Rosetta.</li>
+      </ol>
+      <p>To check the download, compare it with <code>SHA256SUMS-macOS.txt</code>:</p>
+      <pre><code>shasum -a 256 ~/Downloads/CuePlayback-macOS.dmg</code></pre>
+      <p>On macOS, double-clicking a <code>.cueplay</code> show file opens it in CuePlayback.</p>
+
+      <h3 id="ch1-4"><span class="sn">1.4</span>First launch</h3>
+      <p>CuePlayback opens with an empty, untitled show in the three-column console (see <a href="#ch2">Chapter 2</a>). Things to know:</p>
+      <ul>
+        <li><b>One copy at a time.</b> If CuePlayback is already running, launching it again (or opening a show file) sends the file to the copy that's already open.</li>
+        <li><b>Video engine banner.</b> If a banner says the video engine wasn't found, open <span class="ui">Help</span> → <span class="ui">Video Engine (libmpv) Setup…</span>. The official downloads include the engine, so seeing this usually means the download is damaged. Download it again.</li>
+        <li><b>Where CuePlayback keeps its files.</b> Caches (thumbnails and waveforms) and the log <code>logs\cueplayback.log</code> are stored in <code>%APPDATA%\CuePlayback</code> on Windows and <code>~/Library/Application Support/CuePlayback</code> on macOS. Your shows and media stay wherever you save them.</li>
+        <li><b>Offline.</b> CuePlayback doesn't need the internet, an account or a licence server to run a show.</li>
+      </ul>
+
+      <aside class="shotlist" aria-label="Video shot list for chapter 1">
+        <h4><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>Video shot list · Episode 1</h4>
+        <ol>
+          <li>Cold open: a finished show running on two screens (5 s). Title card “Installing CuePlayback”.</li>
+          <li>Screen capture of cueplayback.net: click <b>Download for Windows</b>, point out the version badge and the portable .zip link.</li>
+          <li>Windows: run the exe → SmartScreen → <b>More info</b> → <b>Run anyway</b>. Then show the portable zip: extract and run.</li>
+          <li>Optional aside: <code>Get-FileHash</code> compared against <code>SHA256SUMS-Windows.txt</code>.</li>
+          <li>macOS: open the DMG → drag to Applications → Control-click → <b>Open</b> → <b>Open</b>; accept the Rosetta prompt on Apple silicon.</li>
+          <li>First launch: pan across the empty console. Callouts for the three columns (detail comes in Episode 2).</li>
+          <li>Close: where caches and logs live, and the note that it runs fully offline.</li>
+        </ol>
+      </aside>
+      <p class="back-top"><a href="#main">Back to top ↑</a></p>
+    </article>
+
+    <!-- ===================================================== CHAPTER 2 -->
+    <article class="chapter" id="ch2" aria-labelledby="ch2-title">
+      <header><span class="chapter-no">CHAPTER 02</span><h2 id="ch2-title">Touring the 3-Column Console</h2></header>
+      <p>The console is split into three columns, about 28% / 48% / 24% of the window, and keeps that split as you resize. Drag a divider to change it. The menus along the top are <span class="ui">File</span>, <span class="ui">Edit</span>, <span class="ui">Playback</span>, <span class="ui">Outputs</span>, <span class="ui">Show Control</span> and <span class="ui">Help</span>.</p>
+
+      <h3 id="ch2-1"><span class="sn">2.1</span>Left column: transport, groups and cue list</h3>
+      <ul>
+        <li><b>Transport strip:</b> a large <span class="ui">GO</span>, a Play/Pause button, <span class="ui">■ STOP</span>, <span class="ui">◀◀ PREV</span> and <span class="ui">NEXT ▶▶</span>. The Play/Pause symbol shows the state: the triangle lights green while playing, the bars light amber while paused, and both are white when stopped.</li>
+        <li><b>Standby line:</b> shows the cue that the next GO will fire, for example <code>NEXT: 4. Opening Titles</code>. It reads <code>NEXT: End of List</code> after the last cue.</li>
+        <li><b><span class="ui">Jump #</span>:</b> type a cue number and press <kbd>Enter</kbd> to put that cue on standby.</li>
+        <li><b><span class="ui">⟲ LOOP</span> and <span class="ui">→ AUTO</span>:</b> quick toggles for the selected cue, or the standby cue if none is selected.</li>
+        <li><b><span class="ui">PANIC</span>:</b> fades every output and all audio to black.</li>
+        <li><b>Add buttons:</b> <span class="ui">＋Media</span>, <span class="ui">＋Separator</span>, <span class="ui">＋Black</span>, <span class="ui">＋Pause</span>, <span class="ui">Remove</span> and <span class="ui">🌐 Web</span>.</li>
+        <li><b>Group strip:</b> appears when your show uses two or more playback groups (see <a href="#ch6">Chapter 6</a>).</li>
+        <li><b>Cue cards:</b> each cue is a compact two-row card.
+          <ul>
+            <li>Row 1: a status bar on the left edge, the cue number, the group pill, and the cue name with its type.</li>
+            <li>Row 2: a thumbnail, <span class="ui">IN</span> (the trim-in point), <span class="ui">TRT</span> (running time after trim and speed), and badges such as <span class="ui">LOOP</span>, <span class="ui">AUTO →</span>, <span class="ui">LINK</span>, the transition, ♪ or <span class="ui">MUTE</span>, and <span class="ui">CC</span>. Click the LOOP, audio or CC badge to toggle it.</li>
+          </ul>
+        </li>
+      </ul>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Status bar colour</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td>Green</td><td>On air (live)</td></tr>
+            <tr><td>Amber</td><td>Paused</td></tr>
+            <tr><td>Blue</td><td>Loading</td></tr>
+            <tr><td>Yellow</td><td>Standby, so the next GO fires it</td></tr>
+            <tr><td>Other colours</td><td>The cue's own colour tag</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="ch2-2"><span class="sn">2.2</span>Centre column: timers and live preview</h3>
+      <ul>
+        <li><b><span class="ui">ELAPSED</span> and <span class="ui">REMAINING</span>:</b> large readouts in broadcast <code>HH:MM:SS:FF</code> timecode, counted at the media's frame rate. REMAINING turns amber under 30 seconds and red under 10.</li>
+        <li><b>Selectors between the timers:</b> the top drop-down picks which output this preview monitors, next to the <span class="ui">Test Card</span> toggle. The <span class="ui">→</span> drop-down picks the display that output is sent to, next to <span class="ui">Show</span> (brings output windows to the front) and <span class="ui">Outputs…</span>.</li>
+        <li><b>Now playing and state:</b> the cue name and a state chip, such as <span class="ui">IDLE</span>.</li>
+        <li><b>Program monitor:</b> a live preview of the selected output, shown on a dark checkerboard. While a cue is on air, a badge shows its resolution, frame rate, hardware (HW) or software (SW) decoding, and dropped frames.</li>
+        <li><b>Timeline scrubber:</b> a time ruler, the cue's audio waveform, shaded trim regions and a playhead (see <a href="#ch8">Chapter 8</a>).</li>
+      </ul>
+
+      <h3 id="ch2-3"><span class="sn">2.3</span>Right column: the Cue Inspector</h3>
+      <p>The inspector edits the selected cue. It's organised in collapsible sections, and CuePlayback remembers which ones you left open:</p>
+      <ul>
+        <li><span class="ui">Media Info</span>: the file's technical details and live playback statistics (<a href="#ch8">Chapter 8</a>).</li>
+        <li><span class="ui">General &amp; Color Tag</span>: Name, Type, File, Media, colour tag and thumbnail.</li>
+        <li><span class="ui">Timing, Speed, Loop &amp; Goto</span>: trim points, Hold, Speed and the Follow Action (<a href="#ch5">Chapter 5</a>).</li>
+        <li><span class="ui">Transitions</span>: separate In and Out transitions.</li>
+        <li><span class="ui">Audio &amp; Multi-Track Routing</span>: volume, embedded audio tracks and the output device.</li>
+        <li><span class="ui">Subtitles / Closed Captions</span>: subtitle tracks or a subtitle file.</li>
+        <li><span class="ui">Geometry / Output Routing</span>: playback group, output and opacity.</li>
+      </ul>
+      <p>Sections that don't apply to the selected cue are hidden. A Blackout cue, for example, has no audio section.</p>
+
+      <aside class="shotlist" aria-label="Video shot list for chapter 2">
+        <h4><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>Video shot list · Episode 2</h4>
+        <ol>
+          <li>Wide shot of the console with a sample show loaded. Draw an outline over each column in turn.</li>
+          <li>Left column: zoom into the transport strip and name each button. Type a number in <span class="ui">Jump #</span> and press <kbd>Enter</kbd>.</li>
+          <li>Cue cards: point out the status-bar colours, the IN and TRT times, and the badges. Click the LOOP badge to toggle it.</li>
+          <li>Centre column: fire a cue and let REMAINING tick down through amber into red. Point out the HW decode badge.</li>
+          <li>Right column: expand and collapse each inspector section, then select a Blackout cue to show the sections hiding.</li>
+          <li>Drag a column divider and resize the window to show the layout holds. End on the menu bar.</li>
+        </ol>
+      </aside>
+      <p class="back-top"><a href="#main">Back to top ↑</a></p>
+    </article>
+
+    <!-- ===================================================== CHAPTER 3 -->
+    <article class="chapter" id="ch3" aria-labelledby="ch3-title">
+      <header><span class="chapter-no">CHAPTER 03</span><h2 id="ch3-title">Building Your Show Playlist (Media, Separator, Black &amp; Pause Cues)</h2></header>
+
+      <h3 id="ch3-1"><span class="sn">3.1</span>Adding media</h3>
+      <ul>
+        <li><b>Menu or button:</b> <span class="ui">Edit</span> → <span class="ui">Add Media…</span> (<kbd>Ctrl</kbd>+<kbd>I</kbd>), or <span class="ui">＋Media</span>.</li>
+        <li><b>Drag and drop</b> files from Explorer or Finder:
+          <ul>
+            <li>Drop onto a cue to insert the files at that position.</li>
+            <li>Drop onto empty space in the list, or anywhere else on the console, to add them at the end.</li>
+            <li>CuePlayback only reads your files. It never moves or deletes the originals.</li>
+          </ul>
+        </li>
+      </ul>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Cue type</th><th>File types</th></tr></thead>
+          <tbody>
+            <tr><td>Video</td><td>.mp4 .m4v .mov .mkv .avi .mxf .webm .mpg .mpeg .wmv .ts, including ProRes, HAP, H.264 and HEVC</td></tr>
+            <tr><td>Still</td><td>.png .jpg .jpeg .bmp .tif .tiff .gif .webp</td></tr>
+            <tr><td>Audio</td><td>.wav .mp3 .aif .aiff .flac .m4a .aac .ogg .opus</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout warn"><p><b>Windows:</b> if CuePlayback is running as Administrator, Windows blocks drag and drop from Explorer and the console shows a warning. Restart CuePlayback normally, or use <span class="ui">＋Media</span>.</p></div>
+
+      <h3 id="ch3-2"><span class="sn">3.2</span>Separators, Blackout and Pause cues</h3>
+      <ul>
+        <li><b>Separator:</b> <span class="ui">Add Separator / Section…</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>) or <span class="ui">＋Separator</span>. Enter a section name such as <code>ACT 1</code>. It appears as a banner across the list. Playback skips separators, and cue numbers count only playable cues.</li>
+        <li><b>Blackout:</b> <span class="ui">Add Blackout Cue</span> (<kbd>Ctrl</kbd>+<kbd>B</kbd>) or <span class="ui">＋Black</span>. Fades everything on air to black, over 1 second by default.</li>
+        <li><b>Pause:</b> <span class="ui">Add Pause Cue</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>) or <span class="ui">＋Pause</span>. Freezes the frame on air. Give it a <span class="ui">Hold</span> time to continue on its own, or leave it at <span class="ui">∞  Hold until GO</span>.</li>
+      </ul>
+
+      <h3 id="ch3-3"><span class="sn">3.3</span>Organising the list</h3>
+      <ul>
+        <li><b>Reorder:</b> drag cue cards up or down.</li>
+        <li><b>Remove:</b> select cues and press <kbd>Del</kbd>, or use <span class="ui">Remove Selected Cues</span>.</li>
+        <li><b>Name and colour:</b> in <span class="ui">General &amp; Color Tag</span>, rename the cue and give it a colour tag. The tag colours the card's status bar.</li>
+        <li><b>Thumbnails</b> are made automatically in the background. To choose your own, right-click a cue and pick <span class="ui">Set Custom Thumbnail…</span>. <span class="ui">Clear Custom Thumbnail</span> goes back to the automatic one.</li>
+        <li><b>Missing media</b> is flagged in red on the card, so you can fix paths before the show.</li>
+      </ul>
+      <div class="callout info"><p>Looking for browser displays? Stage timers and the live cue sheet aren't cues. They come from the built-in web server, covered in <a href="#ch9">Chapter 9</a>.</p></div>
+
+      <aside class="shotlist" aria-label="Video shot list for chapter 3">
+        <h4><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>Video shot list · Episode 3</h4>
+        <ol>
+          <li>Start from a new show. Drag a folder of mixed media (video, stills, audio) from Explorer or Finder into the list.</li>
+          <li>Drop one more clip between two cues to show it inserts there.</li>
+          <li><span class="ui">＋Separator</span> → type <code>ACT 1</code>. Show that cue numbers skip the separator.</li>
+          <li>Add a Blackout (<kbd>Ctrl</kbd>+<kbd>B</kbd>) and a Pause with a 5 s Hold.</li>
+          <li>Reorder by dragging, set a colour tag, set a custom thumbnail, and delete a cue with <kbd>Del</kbd>.</li>
+          <li>Rename a media file in Explorer to show the red missing-media flag, then put it back.</li>
+        </ol>
+      </aside>
+      <p class="back-top"><a href="#main">Back to top ↑</a></p>
+    </article>
+
+    <!-- ===================================================== CHAPTER 4 -->
+    <article class="chapter" id="ch4" aria-labelledby="ch4-title">
+      <header><span class="chapter-no">CHAPTER 04</span><h2 id="ch4-title">Show Playback &amp; Transport Controls (GO, Spacebar Profile, STOP, PREV/NEXT, PANIC, Jump)</h2></header>
+
+      <h3 id="ch4-1"><span class="sn">4.1</span>Standby and GO</h3>
+      <p>One cue is always on <b>standby</b>, and the standby line shows which. <span class="ui">GO (fire standby cue)</span> plays it and moves standby to the next playable cue, so you can run the whole show by pressing GO each time.</p>
+      <ul>
+        <li><b>Choose a different standby cue</b> by double-clicking a cue card, typing its number in <span class="ui">Jump #</span>, or using <span class="ui">Previous Cue</span> / <span class="ui">Next Cue</span>.</li>
+        <li><b>Right-click a cue</b> for <span class="ui">Set as Standby</span> or <span class="ui">Play Now</span>.</li>
+        <li><b>No accidental double GO:</b> a GO that arrives within a quarter of a second of the last one is ignored, so key auto-repeat can't fire twice.</li>
+      </ul>
+
+      <h3 id="ch4-2"><span class="sn">4.2</span>Transport commands</h3>
+      <div class="table-wrap">
+        <table class="kbd-table">
+          <thead><tr><th>Command</th><th>Default CuePlayback</th><th>Spacebar GO (Broadcast)</th><th>What it does</th></tr></thead>
+          <tbody>
+            <tr><td><span class="ui">GO (fire standby cue)</span></td><td><kbd>Enter</kbd></td><td><kbd>Space</kbd></td><td>Fires the standby cue and moves standby to the next cue</td></tr>
+            <tr><td><span class="ui">Play / Pause</span></td><td><kbd>Space</kbd></td><td><kbd>P</kbd></td><td>Pauses or resumes what's on air. If nothing is on air, plays the selected cue.</td></tr>
+            <tr><td><span class="ui">STOP</span></td><td><kbd>Esc</kbd></td><td><kbd>Esc</kbd></td><td>Takes the cue out with its Out transition. Press twice to cut.</td></tr>
+            <tr><td><span class="ui">Previous Cue</span> / <span class="ui">Next Cue</span></td><td><kbd>PgUp</kbd> / <kbd>PgDn</kbd></td><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>Moves standby up or down the list</td></tr>
+            <tr><td><span class="ui">PANIC / Fade to Black</span></td><td><kbd>F12</kbd>, <kbd>Shift</kbd>+<kbd>Esc</kbd></td><td><kbd>F12</kbd>, <kbd>Shift</kbd>+<kbd>Esc</kbd></td><td>Fades every output and all audio to black. Press twice to cut.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Transport keys work from any CuePlayback window, including output windows. They're ignored while you're typing in a text or number field, so editing a cue name can't fire GO. <b>PANIC is the exception: it always works.</b></p>
+
+      <h3 id="ch4-3"><span class="sn">4.3</span>Keyboard shortcut profiles</h3>
+      <p>Open <span class="ui">Show Control</span> → <span class="ui">Keyboard Shortcuts…</span> and pick a <span class="ui">Profile</span>:</p>
+      <ul>
+        <li><b><span class="ui">Default CuePlayback</span>:</b> <kbd>Enter</kbd> = GO and <kbd>Space</kbd> = Play/Pause.</li>
+        <li><b><span class="ui">Spacebar GO (Broadcast)</span>:</b> <kbd>Space</kbd> fires GO, the arrow keys move standby, and <kbd>P</kbd> pauses.</li>
+        <li><b>Your own profiles:</b> built-in profiles can't be edited. Click <span class="ui">Duplicate…</span>, name the copy, and give each command up to two keys. The dialog warns you when two commands share a key. <span class="ui">Delete</span> removes a custom profile.</li>
+      </ul>
+      <p>CuePlayback remembers the active profile, and the menu hints and the key hint under the cue list follow it.</p>
+
+      <aside class="shotlist" aria-label="Video shot list for chapter 4">
+        <h4><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>Video shot list · Episode 4</h4>
+        <ol>
+          <li>Show a 6-cue list on standby. Overlay the keystrokes on screen for the whole episode.</li>
+          <li>Press <kbd>Enter</kbd> three times, showing standby advancing and the yellow standby bar moving.</li>
+          <li><kbd>Space</kbd> to pause and resume. Watch the Play/Pause symbol change colour.</li>
+          <li><kbd>Esc</kbd> once (fade out), then fire again and press <kbd>Esc</kbd> twice (cut).</li>
+          <li><kbd>PgUp</kbd>/<kbd>PgDn</kbd>, double-click a card, and use Jump # to show three ways to change standby.</li>
+          <li>Click into the cue name field and press <kbd>Enter</kbd> to show that nothing fires. Then press <kbd>F12</kbd> to show that PANIC still works.</li>
+          <li>Switch to <span class="ui">Spacebar GO (Broadcast)</span>, run the same cues with <kbd>Space</kbd>, then duplicate the profile and rebind GO.</li>
+        </ol>
+      </aside>
+      <p class="back-top"><a href="#main">Back to top ↑</a></p>
+    </article>
+
+    <!-- ===================================================== CHAPTER 5 -->
+    <article class="chapter" id="ch5" aria-labelledby="ch5-title">
+      <header><span class="chapter-no">CHAPTER 05</span><h2 id="ch5-title">Fades, Transitions, Loops &amp; Auto-Follow</h2></header>
+
+      <h3 id="ch5-1"><span class="sn">5.1</span>In and Out transitions</h3>
+      <p>In the <span class="ui">Transitions</span> section, each cue has its own <span class="ui">In</span> and <span class="ui">Out</span> transition and duration, from 0 to 10 seconds:</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Transition</th><th>Card label</th><th>Result</th></tr></thead>
+          <tbody>
+            <tr><td><span class="ui">Cut</span></td><td>Cut</td><td>Instant change</td></tr>
+            <tr><td><span class="ui">Crossfade / Dissolve</span></td><td>X-fade</td><td>Dissolves over the outgoing picture. Both pictures keep moving.</td></tr>
+            <tr><td><span class="ui">Fade Through Black</span></td><td>Fade</td><td>Fades out to black, then fades in</td></tr>
+            <tr><td><span class="ui">Wipe Left</span> / <span class="ui">Wipe Right</span></td><td>Wipe ← / Wipe →</td><td>A hard-edged wipe across the frame</td></tr>
+            <tr><td><span class="ui">Dip to White</span></td><td>Dip White</td><td>Fades up to white, then reveals the new cue</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Audio follows the picture: levels ramp over the same duration. New audio cues fade out over 1 second by default. Pictures are blended on the GPU from two decks per playback group, so a crossfade really overlaps both clips.</p>
+
+      <h3 id="ch5-2"><span class="sn">5.2</span>Hold, Speed and volume</h3>
+      <ul>
+        <li><b><span class="ui">Hold</span></b> (stills, blackouts and pauses): seconds on screen before the Follow Action runs. <span class="ui">∞  Hold until GO</span> waits for the next GO.</li>
+        <li><b><span class="ui">Speed</span></b>: from 10% to 400%. <span class="ui">Keep pitch</span> keeps voices sounding natural at other speeds. Durations and timecodes are shown at the playback speed.</li>
+        <li><b><span class="ui">Volume</span></b> and <b><span class="ui">Opacity</span></b>: from 0 to 100% per cue.</li>
+      </ul>
+
+      <h3 id="ch5-3"><span class="sn">5.3</span>Follow Actions: Stop, Loop, Auto-Continue, Goto</h3>
+      <p>The <span class="ui">Follow Action</span> decides what happens when a cue reaches its end:</p>
+      <ul>
+        <li><span class="ui">Stop</span>: the cue leaves with its Out transition.</li>
+        <li><span class="ui">Auto-Continue</span>: fires the next cue automatically. The next cue is loaded ahead of time, so a crossfade finishes exactly at the out point. The <span class="ui">→ AUTO</span> button toggles this for the selected cue.</li>
+        <li><span class="ui">Loop</span>: repeats the trimmed range seamlessly. Set a <span class="ui">Play Count</span> of <span class="ui">∞  Infinite</span>, or a number of plays, and then choose what happens next under <span class="ui">Then</span> (Stop, Auto-Continue or Goto Cue). The <span class="ui">⟲ LOOP</span> button toggles looping.</li>
+        <li><span class="ui">Goto Cue</span>: jumps to the cue chosen under <span class="ui">Goto Cue</span>, which is handy for returning to a walk-in loop.</li>
+      </ul>
+
+      <h3 id="ch5-4"><span class="sn">5.4</span>Linking cues</h3>
+      <p>In <span class="ui">Geometry / Output Routing</span>, tick <span class="ui">Fire with next cue</span>. One GO then starts this cue and the next together, and the card shows <span class="ui">LINK</span>. Linked files are loaded paused and start on the same frame once each one is ready.</p>
+
+      <aside class="shotlist" aria-label="Video shot list for chapter 5">
+        <h4><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>Video shot list · Episode 5</h4>
+        <ol>
+          <li>Split screen: the console with the output window beside it.</li>
+          <li>Set cue 2's In to Crossfade 2 s. GO cue 1, then cue 2, so the dissolve is visible on the output.</li>
+          <li>Go through Fade Through Black, Wipe Left and Dip to White on the same pair of cues.</li>
+          <li>A still with Hold 5 s and Auto-Continue: hands off the keyboard while it advances.</li>
+          <li>A walk-in video looping 3 times, then Goto Cue 1, with the play count visible.</li>
+          <li>Speed at 50% with Keep pitch on and then off (audio demo).</li>
+          <li>Link a background and a music bed with Fire with next cue, then press GO once.</li>
+        </ol>
+      </aside>
+      <p class="back-top"><a href="#main">Back to top ↑</a></p>
+    </article>
+
+    <!-- ===================================================== CHAPTER 6 -->
+    <article class="chapter" id="ch6" aria-labelledby="ch6-title">
+      <header><span class="chapter-no">CHAPTER 06</span><h2 id="ch6-title">Working with the 8 Playback Groups</h2></header>
+      <p>A <b>playback group</b> is an independent layer with its own pair of decks and transitions. Firing a cue replaces only what's on air <em>in that cue's group</em>. A lower third in G2 stays up while G1 changes the background, and a music bed in G3 keeps playing through both.</p>
+
+      <h3 id="ch6-1"><span class="sn">6.1</span>Creating and styling groups</h3>
+      <p>Open <span class="ui">Configure Outputs…</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd>) → <span class="ui">Playback Groups</span>. Use <span class="ui">＋ Add Group</span> (up to 8) or <span class="ui">Remove Group</span>, and set each group's:</p>
+      <ul>
+        <li><span class="ui">Name</span> and <span class="ui">Colour</span>. The default colours are green, blue, amber, pink, purple, teal, red and yellow for G1 to G8.</li>
+        <li><span class="ui">Opacity</span>, <span class="ui">Blend mode</span> (Normal, Additive, Multiply) and <span class="ui">Z-order</span>. Higher Z-order draws on top.</li>
+        <li><span class="ui">Position / scale</span> (Composite mode), <span class="ui">Canvas placement (px)</span> (Canvas mode) and <span class="ui">Source crop</span>.</li>
+        <li><span class="ui">Output (Multi-Out)</span>: the output this group plays on in Multi-Out mode.</li>
+        <li><span class="ui">Audio device</span>: the default sound output for every cue in the group.</li>
+      </ul>
+
+      <h3 id="ch6-2"><span class="sn">6.2</span>Assigning cues to groups</h3>
+      <p>In the inspector's <span class="ui">Geometry / Output Routing</span> section, pick the cue's <span class="ui">Group</span>, shown as for example <code>G2 · Lower Thirds</code>. The card shows a coloured group pill, and <code>→</code> on the pill means the cue overrides its group's output under <span class="ui">Output</span>. The default is <span class="ui">Inherit from group</span>.</p>
+
+      <h3 id="ch6-3"><span class="sn">6.3</span>The group strip</h3>
+      <p>With two or more groups, a <span class="ui">GROUPS</span> strip appears above the cue list. It has one tile per group, showing the cue on air and its time remaining, plus a <span class="ui">■</span> button that stops just that group (with its Out transition; press again to cut). The <span class="ui">Filter:</span> menu shows one group's cues, or <span class="ui">All groups</span>.</p>
+      <div class="callout"><p>Play/Pause, STOP and PANIC act on <b>every</b> group. The ELAPSED / REMAINING readouts and the scrubber follow the most recently fired group that's still on air.</p></div>
+
+      <aside class="shotlist" aria-label="Video shot list for chapter 6">
+        <h4><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>Video shot list · Episode 6</h4>
+        <ol>
+          <li>Explain the idea with a diagram: three stacked layers, G1 background, G2 graphics and G3 audio.</li>
+          <li><span class="ui">Playback Groups</span> tab: add G2 and G3, then rename and recolour them.</li>
+          <li>Assign a lower-third PNG to G2 and a music bed to G3. Show the coloured pills.</li>
+          <li>GO the background, then the lower third, then the music. Change the background and show the lower third staying up.</li>
+          <li>Stop only G2 from the group strip's ■ button, then filter the list to G3.</li>
+          <li>End with PANIC to show that every group fades together.</li>
+        </ol>
+      </aside>
+      <p class="back-top"><a href="#main">Back to top ↑</a></p>
+    </article>
+
+    <!-- ===================================================== CHAPTER 7 -->
+    <article class="chapter" id="ch7" aria-labelledby="ch7-title">
+      <header><span class="chapter-no">CHAPTER 07</span><h2 id="ch7-title">Configuring Outputs, Multi-Out &amp; Canvas Mode</h2></header>
+
+      <h3 id="ch7-1"><span class="sn">7.1</span>Outputs</h3>
+      <p>An output is a borderless full-screen window on a display, or a floating window for testing. In <span class="ui">Configure Outputs…</span> → <span class="ui">Outputs</span>:</p>
+      <ul>
+        <li>Use <span class="ui">＋ Add Output</span> (up to 8) and give each output a clear name, for example <em>Center LED</em> or <em>DSM Left</em>.</li>
+        <li>Choose a display for it, or <span class="ui">Windowed (floating preview)</span>.</li>
+        <li>The <span class="ui">Outputs</span> menu also lists every output with a submenu for picking a display, <span class="ui">Windowed Test Mode</span> or <span class="ui">Test Card</span>.</li>
+      </ul>
+      <p>If an output's display is unplugged, that output falls back to a window. A saved display assignment is used only when that display is connected and more than one display is present. Output windows can't be closed, only minimised, because they must keep rendering. Use <span class="ui">Bring Output Windows to Front</span> to bring them back.</p>
+
+      <h3 id="ch7-2"><span class="sn">7.2</span>Instance and group mode</h3>
+      <p>On the <span class="ui">Instance &amp; Mode</span> tab:</p>
+      <ul>
+        <li><b><span class="ui">Instance name</span>:</b> a name for this computer's show, for example <em>FOH Rig</em>. It appears in every window title and becomes the <span class="ui">Network / API id</span> (<code>foh-rig</code>) used by the REST API.</li>
+        <li><b><span class="ui">Playback group mode</span>:</b>
+          <ul>
+            <li><b>Composite:</b> every group is layered on one output, chosen under <span class="ui">Composite output</span>, using each group's Z-order, opacity, blend mode and position / scale. Use it for picture-in-picture, lower thirds over a background, or an audio bed beside video.</li>
+            <li><b>Canvas / Mosaic:</b> groups are placed at pixel positions on one large canvas, which is sliced across outputs. Use it for projector blends or LED processors.</li>
+            <li><b>Multi-Out:</b> each group plays full-frame on its own output, for example G1 → LED wall, G2 → confidence monitor and G3 → IMAG.</li>
+          </ul>
+        </li>
+      </ul>
+
+      <h3 id="ch7-3"><span class="sn">7.3</span>Canvas / Mosaic slices</h3>
+      <p>On the <span class="ui">Canvas / Mosaic</span> tab:</p>
+      <ol>
+        <li>Set the canvas <span class="ui">Width</span> and <span class="ui">Height</span>, for example 3840 × 1080 for two side-by-side HD projectors.</li>
+        <li>Click <span class="ui">Auto-split Across Outputs</span> to divide the canvas evenly. You can also use <span class="ui">＋ Add Slice</span> and <span class="ui">Remove Slice</span> to map regions by hand, for example to match an LED processor's pixel map.</li>
+        <li>In <span class="ui">Playback Groups</span>, set each group's <span class="ui">Canvas placement (px)</span>, or tick <span class="ui">Whole canvas</span>.</li>
+      </ol>
+      <p>A group that straddles a seam is split exactly across both outputs, and video keeps its aspect ratio inside its area.</p>
+
+      <h3 id="ch7-4"><span class="sn">7.4</span>Test card</h3>
+      <p><span class="ui">Show Test Card on All Outputs</span> (<kbd>Ctrl</kbd>+<kbd>T</kbd>, or the <span class="ui">Test Card</span> button) shows a broadcast test pattern on every output. In <span class="ui">Test Card Settings…</span> you can set:</p>
+      <ul>
+        <li>an <span class="ui">Output label</span>;</li>
+        <li><span class="ui">Alignment grid, edge border and corner markers</span>;</li>
+        <li><span class="ui">Show output resolution / display name</span>;</li>
+        <li><span class="ui">Moving sync bar (checks for dropped frames / tearing)</span>.</li>
+      </ul>
+      <p>Each output can also show its own card from its submenu in <span class="ui">Outputs</span>.</p>
+      <div class="callout info"><p><b>SDI playout:</b> <span class="ui">Show Control</span> → <span class="ui">Blackmagic DeckLink Playout…</span> holds the per-output settings for DeckLink SDI cards. The standard download doesn't include the DeckLink driver bridge, so outputs stay on screen. The panel tells you when no card or bridge is available.</p></div>
+
+      <aside class="shotlist" aria-label="Video shot list for chapter 7">
+        <h4><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>Video shot list · Episode 7</h4>
+        <ol>
+          <li>Hardware shot: a laptop with two projectors and a confidence monitor attached.</li>
+          <li><span class="ui">Outputs</span> tab: add three outputs, name them and assign displays. Turn on the test card on all of them (<kbd>Ctrl</kbd>+<kbd>T</kbd>) and use its labels to identify each screen.</li>
+          <li>Multi-Out: G1 → Projector L, G2 → Confidence. GO a cue in each group.</li>
+          <li>Canvas: 3840 × 1080, Auto-split, place G1 across the seam and show the image continuing across both projectors.</li>
+          <li>Composite: lower third over the background, with Z-order and opacity changes.</li>
+          <li>Unplug a display live to show the output falling back to a window, then plug it back in.</li>
+        </ol>
+      </aside>
+      <p class="back-top"><a href="#main">Back to top ↑</a></p>
+    </article>
+
+    <!-- ===================================================== CHAPTER 8 -->
+    <article class="chapter" id="ch8" aria-labelledby="ch8-title">
+      <header><span class="chapter-no">CHAPTER 08</span><h2 id="ch8-title">Waveform Scrubbing, In/Out Trim Points &amp; Media Info</h2></header>
+
+      <h3 id="ch8-1"><span class="sn">8.1</span>The timeline scrubber</h3>
+      <p>Under the program monitor, the scrubber shows a time ruler, the cue's audio waveform (with the played part tinted), shaded regions outside the trim points with In / Out brackets, and a white playhead.</p>
+      <ul>
+        <li><b>Click or drag</b> to seek. While you drag, CuePlayback makes quick approximate seeks and the timers follow your hand. When you let go, it lands on the exact frame.</li>
+        <li><b>Set a start point:</b> with nothing on air, scrub the <em>selected</em> cue to choose where it starts, then press Play/Pause (<kbd>Space</kbd> in the default profile) to play from there.</li>
+        <li><b>Waveforms</b> are drawn in the background at low priority for the cue shown in the scrubber, and cached. Stills and silent clips show a plain level bar.</li>
+      </ul>
+
+      <h3 id="ch8-2"><span class="sn">8.2</span>Trim In and Trim Out</h3>
+      <p>In <span class="ui">Timing, Speed, Loop &amp; Goto</span>, set <span class="ui">Trim In</span> and <span class="ui">Trim Out</span> in seconds. A timecode label beside each field shows the exact frame. <span class="ui">End of media</span> means the file plays to its end. Trims are frame-accurate, loops repeat only the trimmed range, and the card's <span class="ui">TRT</span> shows the running time that's left. You edit trims in the inspector; the brackets on the timeline show where they are.</p>
+
+      <h3 id="ch8-3"><span class="sn">8.3</span>Media Info</h3>
+      <p>Expand <span class="ui">Media Info</span> at the top of the inspector. It's only updated while it's open:</p>
+      <ul>
+        <li><b><span class="ui">FILE</span>:</b> Cue, File, Duration, Video codec, Resolution, Pixel format, Color, Audio and Bitrate.</li>
+        <li><b><span class="ui">LIVE</span>:</b> Status, Decode (GPU or CPU), Output fps, Dropped frames, Live color, Live audio, and CuePlayback's own CPU use.</li>
+      </ul>
+
+      <h3 id="ch8-4"><span class="sn">8.4</span>Audio tracks and subtitles</h3>
+      <ul>
+        <li><b><span class="ui">Audio &amp; Multi-Track Routing</span>:</b> the <span class="ui">Tracks</span> table lists every embedded audio stream. Turn tracks on, set each one's gain (0–200%) or mute it, and choose a <span class="ui">Device</span>, or leave it on <span class="ui">Group default</span>. Changes apply live.</li>
+        <li><b><span class="ui">Subtitles / Closed Captions</span>:</b> pick an embedded subtitle track, or click <span class="ui">File…</span> to load an <code>.srt</code>, <code>.ass</code>, <code>.ssa</code> or <code>.vtt</code> file. Tick <span class="ui">Show</span> to draw it into the output. The card shows <span class="ui">CC</span>.</li>
+      </ul>
+
+      <aside class="shotlist" aria-label="Video shot list for chapter 8">
+        <h4><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>Video shot list · Episode 8</h4>
+        <ol>
+          <li>Close-up of the scrubber while a clip plays. Drag the playhead and show the timers following.</li>
+          <li>With nothing on air, scrub the selected cue to 0:30 and press <kbd>Space</kbd> to play from there.</li>
+          <li>Trim In 00:00:04:12 and Trim Out at the applause. Show the shaded regions and TRT updating.</li>
+          <li>Loop the trimmed range to show it repeats cleanly.</li>
+          <li>Open Media Info: read the FILE details, then the LIVE decode and dropped frames during playback.</li>
+          <li>A multi-track file: enable the music stem, mute the click track, and send it to a second audio interface.</li>
+          <li>Load an <code>.srt</code> file and toggle Show.</li>
+        </ol>
+      </aside>
+      <p class="back-top"><a href="#main">Back to top ↑</a></p>
+    </article>
+
+    <!-- ===================================================== CHAPTER 9 -->
+    <article class="chapter" id="ch9" aria-labelledby="ch9-title">
+      <header><span class="chapter-no">CHAPTER 09</span><h2 id="ch9-title">Remote Control via HTTP REST API &amp; Web Interface</h2></header>
+      <p>CuePlayback has a small built-in web server for stage displays and control systems on your local network. <b>It's off by default.</b> While it's off, nothing listens on the network.</p>
+
+      <h3 id="ch9-1"><span class="sn">9.1</span>Turning it on</h3>
+      <p>Use <span class="ui">Show Control</span> → <span class="ui">Web Server (Countdown · Playlist · REST API)</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd>), or the <span class="ui">🌐 Web</span> button. To change settings, open <span class="ui">Show Control Settings…</span> → <span class="ui">Web &amp; API</span>:</p>
+      <ul>
+        <li><span class="ui">Port</span>: 8770 by default.</li>
+        <li><span class="ui">Listen on</span>: <span class="ui">All network interfaces (stage / FOH devices)</span> or <span class="ui">This computer only (127.0.0.1)</span>.</li>
+        <li><span class="ui">Allow remote control (GO / STOP / PAUSE / PANIC via the REST API)</span>. When this is off, the web pages keep working but commands are refused.</li>
+        <li><span class="ui">API key</span>: click <span class="ui">Generate</span> to create one. With a key set, every command must include it.</li>
+        <li><span class="ui">Addresses</span>: lists the URLs other devices can use. <span class="ui">Copy Countdown URL</span> copies the countdown address. The status bar shows how many browsers are connected.</li>
+      </ul>
+
+      <h3 id="ch9-2"><span class="sn">9.2</span>Browser views</h3>
+      <ul>
+        <li><b><code>http://&lt;computer&gt;:8770/countdown</code></b>: a large stage timer showing the cue on air, the time remaining (amber under 30 s, red under 10 s), elapsed and total time, a progress bar and the next cue.</li>
+        <li><b><code>http://&lt;computer&gt;:8770/playlist</code></b>: the live, read-only cue sheet, with the cue on air highlighted and the standby cue outlined.</li>
+      </ul>
+      <p>Both pages work in any modern browser without internet access and reconnect on their own if the network drops.</p>
+
+      <h3 id="ch9-3"><span class="sn">9.3</span>REST API reference</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Method</th><th>Path</th><th>Result</th></tr></thead>
+          <tbody>
+            <tr><td>GET</td><td><code>/api/status</code></td><td>Show state as JSON: the cue on air, elapsed and remaining time, the next cue, and every group</td></tr>
+            <tr><td>GET</td><td><code>/api/cues</code></td><td>The cue list</td></tr>
+            <tr><td>GET</td><td><code>/api/instance</code></td><td>Instance id, name, and whether control is allowed</td></tr>
+            <tr><td>POST</td><td><code>/api/go</code></td><td>GO: fires the standby cue</td></tr>
+            <tr><td>POST</td><td><code>/api/stop</code></td><td>STOP</td></tr>
+            <tr><td>POST</td><td><code>/api/pause</code></td><td>Toggles pause</td></tr>
+            <tr><td>POST</td><td><code>/api/panic</code></td><td>PANIC / fade to black</td></tr>
+            <tr><td>POST</td><td><code>/api/cue/{number}/go</code></td><td>Fires the playable cue with that number</td></tr>
+            <tr><td>POST</td><td><code>/api/group/{id}/stop</code></td><td>Stops one playback group</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Every path also works with the instance id in front, for example <code>/api/foh-rig/go</code>, so one controller can drive several CuePlayback computers. A command returns <code>{"ok": true, "action": …, "status": {…}}</code>.</p>
+      <pre><code># Fire GO on the FOH rig
+curl -X POST http://192.168.1.20:8770/api/foh-rig/go -H "X-API-Key: YOUR-KEY"
+
+# Fire cue 7 (the key can also be passed as ?key=)
+curl -X POST "http://192.168.1.20:8770/api/cue/7/go?key=YOUR-KEY"
+
+# Read the show state
+curl http://192.168.1.20:8770/api/status</code></pre>
+      <div class="callout warn">
+        <h4>Security on show networks</h4>
+        <ul>
+          <li>The server uses plain HTTP, so keep it on a trusted production network.</li>
+          <li>Commands are accepted only as <code>POST</code>, and requests from other websites' pages are refused.</li>
+          <li>On a network you don't control, set an <b>API key</b> or choose <b>This computer only</b>.</li>
+          <li>Turn off <b>Allow remote control</b> if you only need the browser views.</li>
+        </ul>
+      </div>
+
+      <h3 id="ch9-4"><span class="sn">9.4</span>Spoken or tone countdown</h3>
+      <p><span class="ui">Show Control</span> → <span class="ui">Spoken / Tone Audio Countdown</span> announces the time remaining on the cue on air, such as <em>“one minute … five, four, three, two, one”</em>, or plays tones. It plays on a separate <span class="ui">Cue / comms device</span>, never through the program audio. Set the times in <span class="ui">Announce at (s)</span>, and use <span class="ui">Test on this device</span> to check it. The spoken voice uses the Windows speech engine; on macOS the countdown uses tones.</p>
+
+      <aside class="shotlist" aria-label="Video shot list for chapter 9">
+        <h4><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>Video shot list · Episode 9</h4>
+        <ol>
+          <li>Turn on the web server (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd>). Point out the status bar's port and viewer count.</li>
+          <li>Open <code>/countdown</code> on a phone and <code>/playlist</code> on a tablet (picture-in-picture shot), and fire cues.</li>
+          <li>Settings: generate an API key, then show curl failing without it and working with it.</li>
+          <li>A programmable button panel or show-control desk sends <code>POST /api/go</code> (screen capture of its HTTP action).</li>
+          <li>Turn off Allow remote control and show that views stay up while commands are refused.</li>
+          <li>Audio countdown on a headset feed, ending with a security recap card.</li>
+        </ol>
+      </aside>
+      <p class="back-top"><a href="#main">Back to top ↑</a></p>
+    </article>
+
+    <!-- ===================================================== CHAPTER 10 -->
+    <article class="chapter" id="ch10" aria-labelledby="ch10-title">
+      <header><span class="chapter-no">CHAPTER 10</span><h2 id="ch10-title">Saving, Loading &amp; Packaging Show Files</h2></header>
+
+      <h3 id="ch10-1"><span class="sn">10.1</span>Show files</h3>
+      <ul>
+        <li><b><span class="ui">File</span> menu:</b> <span class="ui">New Show</span> (<kbd>Ctrl</kbd>+<kbd>N</kbd>), <span class="ui">Open Show…</span> (<kbd>Ctrl</kbd>+<kbd>O</kbd>), <span class="ui">Open Recent</span> (with <span class="ui">Clear Recent</span>), <span class="ui">Save</span> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) and <span class="ui">Save As…</span>.</li>
+        <li><b>What a show file holds:</b> shows are <code>.cueplay</code> files. They store cues, groups, outputs, canvas slices, test card settings and the instance name. Media files themselves aren't inside the show file; it saves each media path both as a full path and relative to the show file. If you move the show folder together with its media, or open it from another drive letter, the media is still found.</li>
+        <li><b>Unsaved changes:</b> when you open or create another show, or quit, CuePlayback asks whether to save first.</li>
+      </ul>
+
+      <h3 id="ch10-2"><span class="sn">10.2</span>Portable bundles</h3>
+      <p><span class="ui">File</span> → <span class="ui">Export Portable Bundle…</span> copies the show and every file it uses into one self-contained folder:</p>
+      <pre><code>Summit 2026/
+├── Summit 2026.cueplay
+└── Media/
+    ├── Walk-in Loop.mov
+    ├── Opening Titles.mp4
+    └── …</code></pre>
+      <ol>
+        <li>Enter the <span class="ui">Bundle (folder) name:</span> and choose a destination folder. The target folder must be empty.</li>
+        <li>If some referenced files are missing, CuePlayback lists them first, so you can cancel and fix them.</li>
+        <li>Copying runs in the background with a progress bar and <b>Cancel</b>. Cancelling removes the partial bundle, and you can even export while a cue is on air.</li>
+      </ol>
+      <p>Each file is copied once even if several cues use it, and clashing names get a number. The bundled show refers only to its own <code>Media/</code> folder, so a copied bundle never reaches back to your original files. Copy the folder to the show computer and open the <code>.cueplay</code> file inside.</p>
+
+      <h3 id="ch10-3"><span class="sn">10.3</span>Show-day checklist</h3>
+      <ol>
+        <li>Export a portable bundle and open it on the show computer.</li>
+        <li>Check that no cue shows the missing-media flag.</li>
+        <li>Check each output with the test card and its moving sync bar.</li>
+        <li>Run every cue once and watch the Dropped frames count in <span class="ui">Media Info</span>.</li>
+        <li>Choose your shortcut profile, and practise PANIC.</li>
+        <li>Save. Keep a second copy of the bundle on another drive.</li>
+      </ol>
+
+      <aside class="shotlist" aria-label="Video shot list for chapter 10">
+        <h4><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>Video shot list · Episode 10</h4>
+        <ol>
+          <li>Save a show, close it, and reopen it from Open Recent.</li>
+          <li>Move the show folder to a USB drive and open it from there to show the media still found.</li>
+          <li>Export Portable Bundle: walk through the name, the destination, the missing-files warning and progress.</li>
+          <li>Open the bundle in Explorer or Finder to show the .cueplay file and the Media folder.</li>
+          <li>On the show computer, open the bundle and run the show-day checklist.</li>
+          <li>Series outro: links to the manual, the FAQs and support.</li>
+        </ol>
+      </aside>
+      <p class="back-top"><a href="#main">Back to top ↑</a></p>
+    </article>
+
+    <div class="callout">
+      <p>Still stuck? See the <a href="docs.html">Docs &amp; FAQs</a> or <a href="contact.html">contact support</a>.</p>
+    </div>
+  </div>
+</div>
+</main>
+<footer class="site-footer">
+  <div class="container footer-grid">
+    <div class="footer-brand">
+      <img src="assets/img/cueplayback-logo.svg" alt="CuePlayback (QPB)" width="146" height="34">
+      <p>CuePlayback, or QPB, is frame-accurate video and audio cue playback for live events on Windows and macOS.</p>
+      <span class="badge badge-version"><span class="dot" aria-hidden="true"></span><span data-release-version>Latest release</span></span>
+    </div>
+    <nav aria-label="Product">
+      <h2>Product</h2>
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="index.html#features">Features</a></li>
+        <li><a href="index.html#download">Download</a></li>
+      </ul>
+    </nav>
+    <nav aria-label="Learn">
+      <h2>Learn</h2>
+      <ul>
+        <li><a href="manual.html">User Manual</a></li>
+        <li><a href="docs.html">Docs &amp; FAQs</a></li>
+      </ul>
+    </nav>
+    <nav aria-label="Company">
+      <h2>Company</h2>
+      <ul>
+        <li><a href="contact.html">Contact</a></li>
+        <li><a href="mailto:admin@610-ventures.com">admin@610-ventures.com</a></li>
+      </ul>
+    </nav>
+    <nav aria-label="Legal">
+      <h2>Legal</h2>
+      <ul>
+        <li><a href="privacy.html">Privacy Policy</a></li>
+        <li><a href="terms.html">Terms of Service</a></li>
+        <li><a href="eula.html">EULA</a></li>
+      </ul>
+    </nav>
+  </div>
+  <div class="container footer-bottom">
+    <p>&copy; <span data-year>2026</span> 610 Ventures LLC. All rights reserved.</p>
+    <p class="ownership">CuePlayback (QPB) is owned and operated by <a href="https://610-ventures.com" rel="noopener">610 Ventures LLC</a>.</p>
+  </div>
+</footer>
+</body>
+</html>
