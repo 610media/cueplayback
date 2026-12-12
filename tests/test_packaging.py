@@ -102,6 +102,21 @@ def test_release_workflow_shape():
     assert "runs-on: macos-15-intel\n" in jobs["build-macos"]
 
 
+def test_macos_homebrew_cannot_stall_the_build():
+    mac = workflow_jobs((ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8"))["build-macos"]
+    assert "    timeout-minutes: 20\n" in mac  # job cap, not the old 60
+    for var in ("NONINTERACTIVE", "HOMEBREW_NO_AUTO_UPDATE", "HOMEBREW_NO_INSTALL_CLEANUP",
+                "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK", "HOMEBREW_NO_ANALYTICS"):
+        assert f'      {var}: "1"\n' in mac, var
+    assert "brew install --overwrite mpv </dev/null" in mac  # link conflicts in /usr/local, no stdin
+    commands = [ln for ln in mac.splitlines() if "brew " in ln and not ln.lstrip().startswith("#")]
+    assert any("brew link --overwrite" in ln for ln in commands)
+    assert not any("--force" in ln for ln in commands)  # keg-only formulae stay unlinked
+    step = mac.split("- name: Install mpv", 1)[1].split("- name:", 1)[0]
+    assert "timeout-minutes: 12" in step
+    assert 'test -f "$MPV_LIB"' in step and '"$FFMPEG_BIN/ffprobe"' in step
+
+
 def test_macos_outage_never_blocks_the_windows_release():
     jobs = workflow_jobs((ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8"))
     win, mac = jobs["release"], jobs["release-macos"]

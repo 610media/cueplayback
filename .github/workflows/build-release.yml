@@ -75,7 +75,17 @@ jobs:
     # If this pool is congested too, the Windows release is still published (see the
     # release jobs below); re-run this job later to add the DMG to the same release.
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    # A normal run takes well under this; anything stalled fails fast instead of
+    # burning the hosted runner for an hour.
+    timeout-minutes: 20
+    env:
+      # Homebrew must never wait on a prompt, update itself or walk dependents mid-install.
+      NONINTERACTIVE: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -85,10 +95,25 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
 
+      # mpv's dependencies include a Homebrew Python (via vapoursynth), and linking it
+      # collides with the python3/pip3 files the runner image already has in
+      # /usr/local/bin ("The `brew link` step did not complete successfully").
+      # --overwrite replaces those links; if linking still fails, relink every keg in
+      # mpv's tree with --overwrite (no --force: keg-only formulae stay unlinked, as
+      # Homebrew intends). The build only uses the opt prefixes ($(brew --prefix mpv) /
+      # ffmpeg), so the file checks at the end decide whether this step passes.
       - name: Install mpv (libmpv + ffmpeg) with Homebrew
+        timeout-minutes: 12
         run: |
-          brew install mpv
-          echo "libmpv: $(readlink -f "$(brew --prefix mpv)/lib/libmpv.dylib")"
+          if ! brew install --overwrite mpv </dev/null; then
+            echo "::warning::brew install mpv reported an error; relinking its dependencies with --overwrite"
+            brew link --overwrite $(brew deps --installed mpv) mpv </dev/null \
+              || echo "::warning::some kegs still could not be linked (not needed for the build)"
+          fi
+          MPV_LIB="$(brew --prefix mpv)/lib/libmpv.dylib"
+          FFMPEG_BIN="$(brew --prefix ffmpeg)/bin"
+          test -f "$MPV_LIB" && test -x "$FFMPEG_BIN/ffmpeg" && test -x "$FFMPEG_BIN/ffprobe"
+          echo "libmpv: $(readlink -f "$MPV_LIB")"
           { echo "libmpv  Homebrew mpv $(brew list --versions mpv)"; echo "ffmpeg  Homebrew $(brew list --versions ffmpeg)"; } > deps.txt
 
       - name: Install dependencies
