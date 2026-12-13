@@ -88,9 +88,17 @@ def workflow_jobs(text: str) -> dict[str, str]:
     return dict(zip(parts[1::2], parts[2::2]))
 
 
+WF = ROOT / ".github" / "workflows" / "build-release.yml"
+
+
+def _code(text: str) -> str:
+    """Workflow text without comments."""
+    return "\n".join(ln.split("#", 1)[0] for ln in text.splitlines())
+
+
 def test_release_workflow_shape():
-    wf = (ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8")
-    for needle in ('tags: ["v*"]', "workflow_dispatch:", "brew install mpv", "python -m pytest",
+    wf = WF.read_text(encoding="utf-8")
+    for needle in ('tags: ["v*"]', "workflow_dispatch:", "brew install --overwrite mpv", "python -m pytest",
                    "scripts/fetch_windows_deps.py", "scripts/build_release.py"):
         assert needle in wf, needle
     assert "secrets." in wf and wf.count("secrets.") == wf.count("secrets.GITHUB_TOKEN")  # no other secrets
@@ -98,96 +106,152 @@ def test_release_workflow_shape():
     jobs = workflow_jobs(wf)
     assert set(jobs) == {"tag", "build-windows", "build-macos", "release", "release-macos"}
     assert "runs-on: windows-latest" in jobs["build-windows"]
-    code = "\n".join(ln.split("#", 1)[0] for ln in wf.splitlines())
-    assert "macos-latest" not in code  # its pool timed out queued jobs: arm64 is pinned
-    # One native build per Mac CPU, each on a runner of that architecture.
+    # Both Macs from ONE Apple Silicon runner: no Intel runner, no -latest pool, no matrix.
+    code = _code(wf)
+    assert "macos-latest" not in code and "macos-15-intel" not in code and "macos-14" not in code
     mac = jobs["build-macos"]
-    assert "runs-on: ${{ matrix.runner }}\n" in mac and "fail-fast: false" in mac
-    assert "- arch: arm64\n            runner: macos-15\n            libs: homebrew\n" in mac
-    assert "- arch: x86_64\n            runner: macos-15-intel\n            libs: conda-forge\n" in mac
-    assert 'test "$(uname -m)" = "${{ matrix.arch }}"' in mac  # the runner really is that CPU
+    assert "    runs-on: macos-15\n" in mac and "    timeout-minutes: 45\n" in mac
+    assert "matrix" not in _code(mac) and "strategy:" not in mac
     assert "python -m pytest" in mac
-    assert 'build_release.py --arch "${{ matrix.arch }}"' in mac
-    assert '--mpv-lib "$MPV_LIB" --ffmpeg-dir "$FFMPEG_BIN"' in mac  # whichever source installed them
+
+
+def _step_start(mac: str, name: str) -> int:
+    """Index of the step called ``name`` (YAML-quoted or not)."""
+    for form in (f'- name: "{name}"\n', f"- name: {name}\n"):
+        if form in mac:
+            return mac.index(form)
+    raise AssertionError(f"no step {name!r}")
 
 
 def _mac_step(mac: str, name: str) -> str:
-    return mac.split(f"- name: {name}", 1)[1].split("\n      - ", 1)[0]
+    return mac[_step_start(mac, name):].split("\n", 1)[1].split("\n      - ", 1)[0]
 
 
-def test_macos_libraries_are_checked_for_the_runner_architecture():
-    mac = workflow_jobs((ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8"))["build-macos"]
-    step = _mac_step(mac, "libmpv and ffmpeg are ${{ matrix.arch }}")
-    assert "if:" not in step.split("run:", 1)[0]  # both sources, every architecture
-    assert 'test -f "$MPV_LIB"' in step and '"$FFMPEG_BIN/ffprobe"' in step
-    assert 'for f in "$MPV_LIB" "$FFMPEG_BIN/ffmpeg" "$FFMPEG_BIN/ffprobe"; do' in step
-    assert 'file "$real"' in step and 'test "$(lipo -archs "$real")" = "${{ matrix.arch }}"' in step
-    # It runs after either install step and before the tests and the build.
-    order = [mac.index(f"- name: {n}") for n in ("Install mpv (libmpv + ffmpeg) with Homebrew",
-                                                  "Install prebuilt mpv (libmpv + ffmpeg) from conda-forge",
-                                                  "libmpv and ffmpeg are ${{ matrix.arch }}", "Run tests",
-                                                  "Build CuePlayback.app and DMG")]
+def _step_order(mac: str, *names: str) -> list[int]:
+    return [_step_start(mac, n) for n in names]
+
+
+def test_one_macos_runner_builds_arm64_then_x86_64_under_rosetta():
+    mac = workflow_jobs(WF.read_text(encoding="utf-8"))["build-macos"]
+    rosetta = _mac_step(mac, "Runner is Apple Silicon with Rosetta 2")
+    assert 'test "$(uname -m)" = arm64' in rosetta and "arch -x86_64 /usr/bin/true" in rosetta
+    assert "softwareupdate --install-rosetta --agree-to-license" in rosetta
+    names = ["Runner is Apple Silicon with Rosetta 2", "Install dependencies",
+             "arm64: install mpv (libmpv + ffmpeg) with Homebrew", "arm64: libmpv and ffmpeg are arm64",
+             "Run tests", "arm64: build CuePlayback.app and DMG", "arm64: verify the DMG", "arm64: upload",
+             "x86_64: install Python, mpv and ffmpeg (osx-64) from conda-forge",
+             "x86_64: Python, libmpv and ffmpeg are x86_64", "x86_64: install dependencies",
+             "x86_64: build CuePlayback.app and DMG", "x86_64: verify the DMG", "x86_64: upload"]
+    order = _step_order(mac, *names)
     assert order == sorted(order)
+    # arm64: the runner's own Python and Homebrew.
+    build = _mac_step(mac, "arm64: build CuePlayback.app and DMG")
+    assert ('python scripts/build_release.py --arch arm64 --mpv-lib "$MPV_LIB" --ffmpeg-dir "$FFMPEG_BIN" '
+            '"${TAG_ARGS[@]}"') in build
+    # x86_64: the osx-64 conda-forge Python, always run as x86_64 (Rosetta 2).
+    build = _mac_step(mac, "x86_64: build CuePlayback.app and DMG")
+    assert ('arch -x86_64 "$X86_PYTHON" scripts/build_release.py --arch x86_64 --mpv-lib "$MPV_LIB" '
+            '--ffmpeg-dir "$FFMPEG_BIN" "${TAG_ARGS[@]}"') in build
+    deps = _mac_step(mac, "x86_64: install dependencies")
+    assert 'arch -x86_64 "$X86_PYTHON" -m pip install -r requirements.txt' in deps
+    for arch in ("arm64", "x86_64"):
+        assert f"cp \"$RUNNER_TEMP/deps-{arch}.txt\" dist/CuePlayback-macOS-{arch}-deps.txt" in mac
 
 
-def test_intel_mac_uses_prebuilt_conda_forge_libraries():
-    """Homebrew has no Intel bottles any more (it compiled ffmpeg and timed out): the x86_64
-    build takes prebuilt osx-64 mpv + ffmpeg from conda-forge, and only that build does."""
-    mac = workflow_jobs((ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8"))["build-macos"]
-    conda = _mac_step(mac, "Install prebuilt mpv (libmpv + ffmpeg) from conda-forge")
-    assert "if: ${{ matrix.libs == 'conda-forge' }}" in conda and "timeout-minutes: 10" in conda
-    # The static binary straight from GitHub releases: no API lookup, no archive to unpack.
+def test_x86_64_build_is_independent_of_the_arm64_one():
+    """An arm64 library or build failure must not stop the Intel DMG; failing tests do."""
+    mac = workflow_jobs(WF.read_text(encoding="utf-8"))["build-macos"]
+    assert "if: ${{ !cancelled() && steps.deps.outcome == 'success' }}" in _mac_step(mac, "Run tests")
+    chain = [("x86_64: install Python, mpv and ffmpeg (osx-64) from conda-forge", "steps.tests.outcome != 'failure'"),
+             ("x86_64: Python, libmpv and ffmpeg are x86_64", "steps.x86_env.outcome == 'success'"),
+             ("x86_64: install dependencies", "steps.x86_check.outcome == 'success'"),
+             ("x86_64: build CuePlayback.app and DMG", "steps.x86_deps.outcome == 'success'"),
+             ("x86_64: verify the DMG", "steps.x86_build.outcome == 'success'"),
+             ("x86_64: upload", "steps.x86_verify.outcome == 'success'")]
+    for name, cond in chain:
+        assert f"if: ${{{{ !cancelled() && {cond} }}}}" in _mac_step(mac, name), name
+    # Each architecture uploads its own artifact right after its own checks.
+    for arch in ("arm64", "x86_64"):
+        upload = _mac_step(mac, f"{arch}: upload")
+        assert f"name: CuePlayback-macOS-{arch}\n" in upload and "if-no-files-found: error" in upload
+        for f in (f"CuePlayback-macOS-{arch}.dmg", f"SHA256SUMS-macOS-{arch}.txt", f"CuePlayback-macOS-{arch}-deps.txt"):
+            assert f"dist/{f}" in upload, f
+
+
+def test_intel_mac_uses_prebuilt_conda_forge_python_and_libraries():
+    """Homebrew has no Intel bottles any more: the x86_64 app takes an osx-64 Python, mpv and
+    ffmpeg from conda-forge, and only that build does."""
+    mac = workflow_jobs(WF.read_text(encoding="utf-8"))["build-macos"]
+    conda = _mac_step(mac, "x86_64: install Python, mpv and ffmpeg (osx-64) from conda-forge")
+    assert "timeout-minutes: 10" in conda and "MAMBA_ROOT_PREFIX: ${{ runner.temp }}/mamba-root" in conda
     url = "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64"
     assert f'curl -fsSL --retry 3 {url} -o "$MM"' in conda and 'chmod +x "$MM"' in conda
     assert "micro.mamba.pm" not in conda and "tar " not in conda
-    # Newest osx-64 build of mpv (no version pin), conda-forge only, all output in the log.
-    assert ('"$MM" create -y -v -p "$ENV_DIR" --platform osx-64 -c conda-forge --override-channels '
-            'mpv ffmpeg </dev/null 2>&1 || status=$?') in conda
-    assert "--quiet" not in conda and "MPV_CONDA_VERSION" not in mac and "mpv=" not in conda
-    # If micromamba fails, the runner image's Miniconda, still conda-forge only.
-    assert '"$CONDA/bin/conda" create -y -p "$ENV_DIR" -c conda-forge --override-channels mpv ffmpeg' in conda
-    assert "::error::micromamba failed" in conda and "exit 1" in conda
-    # deps.txt from conda's per-package records, not `micromamba list --json`.
-    assert 'python - "$ENV_DIR/conda-meta" > deps.txt' in conda and "list --json" not in conda
-    assert 'MPV_LIB="$ENV_DIR/lib/libmpv.dylib"' in conda and '[ -e "$MPV_LIB" ] || MPV_LIB="$ENV_DIR/lib/libmpv.2.dylib"' in conda
-    assert 'echo "MPV_LIB=$MPV_LIB"' in conda and 'echo "FFMPEG_BIN=$ENV_DIR/bin"' in conda
-    assert 'echo "MPV_PREFIX=$ENV_DIR"' in conda and "> deps.txt" in conda
+    assert ('arch -x86_64 "$MM" create -y -v -p "$PREFIX" --platform osx-64 -c conda-forge --override-channels \\\n'
+            '            "python=$X86_PYTHON_VERSION" pip mpv ffmpeg </dev/null 2>&1') in conda
+    assert "--quiet" not in conda and "mpv=" not in conda  # newest osx-64 mpv, solver output in the log
+    assert re.search(r'X86_PYTHON_VERSION: "3\.\d+"', mac)
+    assert 'echo "python=$PREFIX/bin/python"' in conda and 'echo "lib=$MPV_LIB"' in conda
+    assert '[ -e "$MPV_LIB" ] || MPV_LIB="$PREFIX/lib/libmpv.2.dylib"' in conda
+    assert 'python - "$PREFIX/conda-meta" > "$RUNNER_TEMP/deps-x86_64.txt"' in conda and "list --json" not in conda
     assert "brew " not in conda
-    brew = _mac_step(mac, "Install mpv (libmpv + ffmpeg) with Homebrew")
-    assert "if: ${{ matrix.libs == 'homebrew' }}" in brew
-    assert 'echo "MPV_LIB=$(brew --prefix mpv)/lib/libmpv.dylib"' in brew
+    brew = _mac_step(mac, "arm64: install mpv (libmpv + ffmpeg) with Homebrew")
+    assert 'echo "lib=$(brew --prefix mpv)/lib/libmpv.dylib"' in brew and "timeout-minutes: 12" in brew
 
 
-def test_macos_build_proves_libmpv_loads_from_the_app():
-    mac = workflow_jobs((ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8"))["build-macos"]
-    step = mac.split("- name: libmpv loads from inside the app only", 1)[1].split("- uses:", 1)[0]
-    assert "env -i" in step and "DYLD_PRINT_LIBRARIES=1" in step and "--smoke-test" in step
-    assert "CuePlayback.app/Contents/Frameworks/assets/bin/libmpv" in step
-    assert 'grep -E "(/opt/homebrew|/usr/local|/opt/local)/" dyld.txt' in step and "exit 1" in step
-    assert 'grep -F "$MPV_PREFIX/" dyld.txt' in step  # nor from the conda-forge env / Homebrew prefix
-    assert 'shasum -a 256 -c "SHA256SUMS-macOS-${{ matrix.arch }}.txt"' in step
-    upload = mac.split("actions/upload-artifact", 1)[1]
-    assert "name: CuePlayback-macOS-${{ matrix.arch }}\n" in upload
-    for f in ("CuePlayback-macOS-${{ matrix.arch }}.dmg", "SHA256SUMS-macOS-${{ matrix.arch }}.txt"):
-        assert f"dist/{f}" in upload, f
+def test_libraries_and_dmgs_are_checked_for_each_architecture():
+    mac = workflow_jobs(WF.read_text(encoding="utf-8"))["build-macos"]
+    assert ('run: .ci-tools/scripts/check_mac_libs.sh arm64 "$MPV_LIB" "$FFMPEG_BIN"'
+            in _mac_step(mac, "arm64: libmpv and ffmpeg are arm64"))
+    x86 = _mac_step(mac, "x86_64: Python, libmpv and ffmpeg are x86_64")
+    assert '.ci-tools/scripts/check_mac_libs.sh x86_64 "$MPV_LIB" "$FFMPEG_BIN" "$X86_PYTHON"' in x86
+    assert "platform.machine() == \"x86_64\"" in x86
+    for arch in ("arm64", "x86_64"):
+        step = _mac_step(mac, f"{arch}: verify the DMG")
+        assert (f'.ci-tools/scripts/verify_mac_dmg.sh {arch} dist/CuePlayback-macOS-{arch}.dmg '
+                f'dist/SHA256SUMS-macOS-{arch}.txt "$LIB_PREFIX"') in step
+    # The check scripts come from the workflow's commit, so a rebuilt older tag gets them too.
+    tools = mac.split("path: .ci-tools", 1)[0].rsplit("- uses: actions/checkout@v4", 1)[1]
+    assert "ref: ${{ github.sha }}" in tools and "sparse-checkout: scripts" in mac
+
+
+def test_check_scripts():
+    libs = (ROOT / "scripts" / "check_mac_libs.sh").read_text(encoding="utf-8")
+    assert "set -euo pipefail" in libs and 'archs="$(lipo -archs "$real")"' in libs
+    assert '[ "$archs" = "$ARCH" ]' in libs and 'file "$real"' in libs
+    # ...and libmpv really loads and initialises, as that CPU, before any build starts.
+    assert 'arch "-$ARCH" "$LOADER" -I - "$MPV_LIB"' in libs and "mpv_initialize(handle)" in libs
+    dmg = (ROOT / "scripts" / "verify_mac_dmg.sh").read_text(encoding="utf-8")
+    assert "set -euo pipefail" in dmg
+    assert 'shasum -a 256 -c' in dmg  # 1. checksum
+    assert "hdiutil attach -nobrowse -readonly" in dmg and "hdiutil detach -force" in dmg
+    assert 'file -b "$f" | grep -q "Mach-O"' in dmg and '[ "$archs" != "$ARCH" ]' in dmg  # 2. every Mach-O
+    assert '[ "$bad" -eq 0 ]' in dmg and '[ "$count" -gt 0 ]' in dmg
+    # 3. launched from the DMG as that CPU, empty environment, libmpv from inside the app.
+    assert 'env -i HOME="$HOME" PATH=/usr/bin:/bin' in dmg and 'arch "-$ARCH" "$APP/Contents/MacOS/CuePlayback" --smoke-test' in dmg
+    assert "DYLD_PRINT_LIBRARIES=1" in dmg
+    assert 'grep -q "libmpv available: True (.*CuePlayback.app/Contents/Frameworks/" "$REPORT"' in dmg
+    assert 'grep -E "(/opt/homebrew|/usr/local|/opt/local)/" "$DYLD_LOG"' in dmg and 'grep -F "$LIB_PREFIX/"' in dmg
+    for script in ("check_mac_libs.sh", "verify_mac_dmg.sh"):
+        path = ROOT / "scripts" / script
+        assert path.read_bytes().startswith(b"#!/bin/bash\n") and b"\r\n" not in path.read_bytes()
+        if sys.platform != "win32":
+            assert os.access(path, os.X_OK), script
 
 
 def test_macos_homebrew_cannot_stall_the_build():
-    mac = workflow_jobs((ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8"))["build-macos"]
-    assert "    timeout-minutes: 20\n" in mac  # job cap, not the old 60
+    mac = workflow_jobs(WF.read_text(encoding="utf-8"))["build-macos"]
     for var in ("NONINTERACTIVE", "HOMEBREW_NO_AUTO_UPDATE", "HOMEBREW_NO_INSTALL_CLEANUP",
                 "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK", "HOMEBREW_NO_ANALYTICS"):
         assert f'      {var}: "1"\n' in mac, var
-    assert "brew install --overwrite mpv </dev/null" in mac  # link conflicts in /usr/local, no stdin
+    assert "brew install --overwrite mpv </dev/null" in mac  # link conflicts, no stdin
     commands = [ln for ln in mac.splitlines() if "brew " in ln and not ln.lstrip().startswith("#")]
     assert any("brew link --overwrite" in ln for ln in commands)
     assert not any("--force" in ln for ln in commands)  # keg-only formulae stay unlinked
-    step = _mac_step(mac, "Install mpv (libmpv + ffmpeg) with Homebrew")
-    assert "timeout-minutes: 12" in step
 
 
 def test_macos_outage_never_blocks_the_windows_release():
-    jobs = workflow_jobs((ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8"))
+    jobs = workflow_jobs(WF.read_text(encoding="utf-8"))
     win, mac = jobs["release"], jobs["release-macos"]
 
     # The Windows release waits only for the Windows build...
@@ -221,7 +285,7 @@ def test_macos_outage_never_blocks_the_windows_release():
 def test_release_can_be_rerun_for_an_existing_tag():
     """"Run workflow" with a tag rebuilds that tag's code and updates its release, so a
     platform that failed can ship without a new version number."""
-    wf = (ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8")
+    wf = WF.read_text(encoding="utf-8")
     head = wf.split("\njobs:\n", 1)[0]
     assert "workflow_dispatch:\n    inputs:\n      tag:\n" in head
     assert "required: false" in head and "type: string" in head
@@ -242,14 +306,22 @@ def test_release_can_be_rerun_for_an_existing_tag():
         assert "RELEASE_TAG: ${{ needs.tag.outputs.tag }}" in body, name
         assert "GITHUB_REF_TYPE" not in body and "GITHUB_REF_NAME" not in body, name
     assert "if ($env:RELEASE_TAG) { @('--tag', $env:RELEASE_TAG) }" in jobs["build-windows"]
-    assert 'if [ -n "$RELEASE_TAG" ]; then TAG_ARGS=(--tag "$RELEASE_TAG"); fi' in jobs["build-macos"]
+    assert jobs["build-macos"].count('if [ -n "$RELEASE_TAG" ]; then TAG_ARGS=(--tag "$RELEASE_TAG"); fi') == 2
     assert "github.ref_name" not in jobs["release"] + jobs["release-macos"]
 
 
-def test_tests_workflow_avoids_the_macos_latest_queue():
+def test_tests_workflow_leaves_tags_to_the_release_and_runs_one_mac_at_a_time():
     wf = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-    code = "\n".join(ln.split("#", 1)[0] for ln in wf.splitlines())
-    assert "os: [windows-latest, macos-15]" in code and "macos-latest" not in code
+    code = _code(wf)
+    # Tags are tested by build-release.yml; branches still run (tags-ignore alone would stop them).
+    assert 'push:\n    branches: ["**"]\n    tags-ignore: ["v*"]\n  pull_request:' in code
+    assert "cancel-in-progress: true" in code
+    jobs = workflow_jobs(wf)
+    assert set(jobs) == {"pytest-windows", "pytest-macos"}
+    assert "runs-on: windows-latest" in jobs["pytest-windows"] and "max-parallel" not in jobs["pytest-windows"]
+    mac = jobs["pytest-macos"]
+    assert "runs-on: macos-15" in mac and "max-parallel: 1" in mac
+    assert "macos-latest" not in code and "macos-15-intel" not in code
 
 
 # --------------------------------------------------------------------------- #

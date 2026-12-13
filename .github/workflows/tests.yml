@@ -1,17 +1,44 @@
 name: tests
 
+# Branch pushes and pull requests. Version tags are left to build-release.yml, which runs
+# the same tests before building: testing a tag here too queued extra macOS jobs
+# alongside the release build and starved it of runners. (`branches` is needed: with only
+# `tags-ignore`, GitHub would not run this workflow for branch pushes at all.)
 on:
   push:
+    branches: ["**"]
+    tags-ignore: ["v*"]
   pull_request:
 
+# A newer push to the same branch replaces a queued or running test run.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  pytest:
+  pytest-windows:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15]  # macos-15: arm64, a shorter queue than macos-latest
         python: ["3.11", "3.13"]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest
+
+  pytest-macos:
+    # One macOS runner at a time: hosted macOS capacity is scarce, and parallel legs
+    # compete with release builds for it.
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        python: ["3.11", "3.13"]
+    runs-on: macos-15  # Apple Silicon
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -121,33 +121,20 @@ jobs:
           compression-level: 0  # already compressed
 
   build-macos:
-    # Two native builds, one per CPU, each on a runner of that architecture so PyInstaller
-    # bundles a native Python and native libmpv / ffmpeg:
-    #   arm64  (Apple Silicon: M1, M2, M3, M4 and later) on macos-15,       libs from Homebrew
-    #   x86_64 (Intel Macs)                              on macos-15-intel, libs from conda-forge
-    # Homebrew no longer builds Intel bottles (Tier 3 since September 2026), so on the Intel
-    # runner `brew install mpv` compiles ffmpeg from source and runs out of time. conda-forge
-    # still publishes prebuilt osx-64 mpv and ffmpeg, which install in a minute or two.
-    # fail-fast is off and each architecture publishes on its own (release-macos below),
-    # so a congested or failing pool never holds back the other DMG or the Windows release.
-    # arm64 is pinned to macos-15 rather than macos-latest (macOS 26), whose pool has been
-    # too congested to pick jobs up; Homebrew has arm64_sequoia bottles for mpv and ffmpeg.
-    name: build-macos (${{ matrix.arch }})
+    # Both Mac apps, native arm64 (Apple Silicon) and native x86_64 (Intel), from ONE
+    # Apple Silicon runner, so a release asks GitHub for a single macOS machine: separate
+    # arm64 and Intel jobs (plus tests.yml's) left jobs queued until GitHub cancelled them
+    # ("The job was not acquired by Runner"), and the macos-15-intel pool was the worst.
+    #   arm64:  setup-python's arm64 Python + Homebrew mpv / ffmpeg (arm64_sequoia bottles).
+    #   x86_64: an osx-64 conda-forge environment (Python, mpv, ffmpeg) run under Rosetta 2
+    #           with `arch -x86_64`; PyInstaller bundles that x86_64 interpreter and libraries.
+    # Homebrew has no Intel bottles any more, so conda-forge is the prebuilt x86_64 source.
+    # Each architecture is built, checked and uploaded on its own, and a failure in the
+    # arm64 libraries or build does not stop the x86_64 one (only failing tests do).
+    name: build-macos (arm64 + x86_64)
     needs: [tag]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-            libs: homebrew
-          - arch: x86_64
-            runner: macos-15-intel
-            libs: conda-forge
-    runs-on: ${{ matrix.runner }}
-    # A normal run takes well under this; anything stalled fails fast instead of
-    # burning the hosted runner for an hour.
-    timeout-minutes: 20
+    runs-on: macos-15
+    timeout-minutes: 45
     env:
       # Homebrew must never wait on a prompt, update itself or walk dependents mid-install.
       NONINTERACTIVE: "1"
@@ -156,10 +143,20 @@ jobs:
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
       HOMEBREW_NO_ANALYTICS: "1"
       HOMEBREW_NO_ENV_HINTS: "1"
+      X86_PYTHON_VERSION: "3.11"
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.tag.outputs.ref }}
+
+      # The CI check scripts come from this workflow's own commit, not the tag being built:
+      # a manual run rebuilds an older tag that may not have them (or has older ones).
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-tools
+          sparse-checkout: scripts
+          sparse-checkout-cone-mode: true
 
       - uses: actions/setup-python@v5
         with:
@@ -167,21 +164,31 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
 
-      - name: Runner architecture is ${{ matrix.arch }}
+      - name: Runner is Apple Silicon with Rosetta 2
         run: |
           echo "runner: $(uname -m), python: $(python -c 'import platform; print(platform.machine())')"
-          test "$(uname -m)" = "${{ matrix.arch }}"
-          test "$(python -c 'import platform; print(platform.machine())')" = "${{ matrix.arch }}"
+          test "$(uname -m)" = arm64
+          test "$(python -c 'import platform; print(platform.machine())')" = arm64
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "Rosetta 2 is not installed; installing it"
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          arch -x86_64 /usr/bin/true
+          echo "Rosetta 2: $(arch -x86_64 /usr/bin/uname -m)"
 
+      - name: Install dependencies
+        id: deps
+        run: python -m pip install -r requirements.txt
+
+      # ------------------------------------------------------------------ arm64 ----
       # mpv's dependencies include a Homebrew Python (via vapoursynth), and linking it
-      # collides with the python3/pip3 files the runner image already has in
-      # /usr/local/bin ("The `brew link` step did not complete successfully").
-      # --overwrite replaces those links; if linking still fails, relink every keg in
-      # mpv's tree with --overwrite (no --force: keg-only formulae stay unlinked, as
-      # Homebrew intends). The build only uses the opt prefixes ($(brew --prefix mpv) /
-      # ffmpeg), so the file checks in the next step decide whether the install worked.
-      - name: Install mpv (libmpv + ffmpeg) with Homebrew
-        if: ${{ matrix.libs == 'homebrew' }}
+      # can collide with files the runner image already has ("The `brew link` step did not
+      # complete successfully"). --overwrite replaces those links; if linking still fails,
+      # relink every keg in mpv's tree with --overwrite (no --force: keg-only formulae stay
+      # unlinked, as Homebrew intends). The build only uses the opt prefixes, so the file
+      # checks in the next step decide whether the install worked.
+      - name: "arm64: install mpv (libmpv + ffmpeg) with Homebrew"
+        id: arm64_libs
         timeout-minutes: 12
         run: |
           if ! brew install --overwrite mpv </dev/null; then
@@ -190,82 +197,22 @@ jobs:
               || echo "::warning::some kegs still could not be linked (not needed for the build)"
           fi
           {
-            echo "MPV_PREFIX=$(brew --prefix)"
-            echo "MPV_LIB=$(brew --prefix mpv)/lib/libmpv.dylib"
-            echo "FFMPEG_BIN=$(brew --prefix ffmpeg)/bin"
-          } >> "$GITHUB_ENV"
-          { echo "libmpv  Homebrew mpv $(brew list --versions mpv)"; echo "ffmpeg  Homebrew $(brew list --versions ffmpeg)"; } > deps.txt
+            echo "prefix=$(brew --prefix)"
+            echo "lib=$(brew --prefix mpv)/lib/libmpv.dylib"
+            echo "bin=$(brew --prefix ffmpeg)/bin"
+          } >> "$GITHUB_OUTPUT"
+          { echo "libmpv  Homebrew mpv $(brew list --versions mpv)"; echo "ffmpeg  Homebrew $(brew list --versions ffmpeg)"; } > "$RUNNER_TEMP/deps-arm64.txt"
 
-      # Prebuilt osx-64 packages: no compiling. micromamba is a single static binary,
-      # downloaded straight from its GitHub releases; the environment lives in $RUNNER_TEMP
-      # and is never activated, so only libmpv, ffmpeg, ffprobe and the dylibs they load
-      # are taken from it. The solver picks the newest mpv built for osx-64 (no version
-      # pin) and deps.txt records what it chose, from conda's own per-package records
-      # (conda-meta/*.json). Its full output goes to the log, failures included; if
-      # micromamba itself fails, the runner image's Miniconda ($CONDA) is tried instead.
-      - name: Install prebuilt mpv (libmpv + ffmpeg) from conda-forge
-        if: ${{ matrix.libs == 'conda-forge' }}
-        timeout-minutes: 10
+      - name: "arm64: libmpv and ffmpeg are arm64"
         env:
-          MAMBA_ROOT_PREFIX: ${{ runner.temp }}/mamba-root
-        run: |
-          ENV_DIR="$RUNNER_TEMP/mpv-env"
-          MM="$RUNNER_TEMP/micromamba"
-          curl -fsSL --retry 3 https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64 -o "$MM"
-          chmod +x "$MM"
-          echo "micromamba $("$MM" --version)"
-          echo "::group::micromamba create mpv ffmpeg (conda-forge, osx-64)"
-          status=0
-          "$MM" create -y -v -p "$ENV_DIR" --platform osx-64 -c conda-forge --override-channels mpv ffmpeg </dev/null 2>&1 || status=$?
-          echo "::endgroup::"
-          if [ "$status" -ne 0 ]; then
-            echo "::warning::micromamba create failed with exit code $status (full output in the group above)"
-            if [ -z "${CONDA:-}" ] || [ ! -x "$CONDA/bin/conda" ]; then
-              echo "::error::micromamba failed and this runner image has no Miniconda to fall back on"
-              exit 1
-            fi
-            rm -rf "$ENV_DIR"
-            echo "::group::conda create mpv ffmpeg (conda-forge, runner's Miniconda at $CONDA)"
-            "$CONDA/bin/conda" create -y -p "$ENV_DIR" -c conda-forge --override-channels mpv ffmpeg </dev/null 2>&1
-            echo "::endgroup::"
-          fi
-          # libmpv.dylib is the unversioned link to libmpv.2.dylib; take either.
-          MPV_LIB="$ENV_DIR/lib/libmpv.dylib"
-          [ -e "$MPV_LIB" ] || MPV_LIB="$ENV_DIR/lib/libmpv.2.dylib"
-          ls -l "$ENV_DIR"/lib/libmpv* "$ENV_DIR/bin/ffmpeg" "$ENV_DIR/bin/ffprobe"
-          {
-            echo "MPV_PREFIX=$ENV_DIR"
-            echo "MPV_LIB=$MPV_LIB"
-            echo "FFMPEG_BIN=$ENV_DIR/bin"
-          } >> "$GITHUB_ENV"
-          python - "$ENV_DIR/conda-meta" > deps.txt <<'PY'
-          import json, pathlib, sys
-          pkgs = {}
-          for f in pathlib.Path(sys.argv[1]).glob("*.json"):
-              rec = json.loads(f.read_text())
-              pkgs[rec["name"]] = rec
-          for label, name in (("libmpv", "mpv"), ("ffmpeg", "ffmpeg")):
-              rec = pkgs[name]
-              print(f"{label:7} conda-forge {name} {rec['version']} ({rec['build']})")
-          PY
-          cat deps.txt
+          MPV_LIB: ${{ steps.arm64_libs.outputs.lib }}
+          FFMPEG_BIN: ${{ steps.arm64_libs.outputs.bin }}
+        run: .ci-tools/scripts/check_mac_libs.sh arm64 "$MPV_LIB" "$FFMPEG_BIN"
 
-      # Whatever the source, libmpv, ffmpeg and ffprobe must be real files of exactly this
-      # runner's architecture before the build starts.
-      - name: libmpv and ffmpeg are ${{ matrix.arch }}
-        run: |
-          cat deps.txt
-          test -f "$MPV_LIB" && test -x "$FFMPEG_BIN/ffmpeg" && test -x "$FFMPEG_BIN/ffprobe"
-          for f in "$MPV_LIB" "$FFMPEG_BIN/ffmpeg" "$FFMPEG_BIN/ffprobe"; do
-            real="$(readlink -f "$f")"
-            file "$real"
-            test "$(lipo -archs "$real")" = "${{ matrix.arch }}"
-          done
-
-      - name: Install dependencies
-        run: python -m pip install -r requirements.txt
-
+      # Before either build; runs even if Homebrew failed (tests needing ffmpeg then skip).
       - name: Run tests
+        id: tests
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest -q -p no:warnings
@@ -273,44 +220,138 @@ jobs:
       # PyInstaller copies libmpv and every dylib it needs into the .app and rewrites their
       # load paths; build_release.py then fails if any Mach-O in the bundle references a
       # library outside the app other than macOS's own (/System, /usr/lib), or is not
-      # exactly ${{ matrix.arch }} (lipo -archs), verifies the signature, smoke-tests the app
-      # (libmpv must load from inside it) and writes the DMG and its SHA256SUMS file.
-      - name: Build CuePlayback.app and DMG (${{ matrix.arch }})
+      # exactly the target architecture (lipo -archs), verifies the signature, smoke-tests
+      # the app (libmpv must load from inside it) and writes the DMG and its SHA256SUMS file.
+      - name: "arm64: build CuePlayback.app and DMG"
+        id: arm64_build
         env:
           RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+          MPV_LIB: ${{ steps.arm64_libs.outputs.lib }}
+          FFMPEG_BIN: ${{ steps.arm64_libs.outputs.bin }}
         run: |
           TAG_ARGS=()
           if [ -n "$RELEASE_TAG" ]; then TAG_ARGS=(--tag "$RELEASE_TAG"); fi
-          python scripts/build_release.py --arch "${{ matrix.arch }}" \
-            --mpv-lib "$MPV_LIB" --ffmpeg-dir "$FFMPEG_BIN" "${TAG_ARGS[@]}"
-          cp deps.txt "dist/CuePlayback-macOS-${{ matrix.arch }}-deps.txt"
+          python scripts/build_release.py --arch arm64 --mpv-lib "$MPV_LIB" --ffmpeg-dir "$FFMPEG_BIN" "${TAG_ARGS[@]}"
+          cp "$RUNNER_TEMP/deps-arm64.txt" dist/CuePlayback-macOS-arm64-deps.txt
 
-      # Independent of the build's own checks: launch the packaged app with nothing else on
-      # its library path, record every image dyld loads, and fail on anything from Homebrew,
-      # MacPorts or the conda-forge environment the libraries came from.
-      - name: libmpv loads from inside the app only
-        run: |
-          REPORT="$RUNNER_TEMP/smoke.txt"
-          cd "$RUNNER_TEMP"
-          env -i HOME="$HOME" PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen DYLD_PRINT_LIBRARIES=1 \
-            CUEPLAYBACK_SMOKE_REPORT="$REPORT" \
-            "$GITHUB_WORKSPACE/dist/CuePlayback.app/Contents/MacOS/CuePlayback" --smoke-test 2> dyld.txt || true
-          cat "$REPORT"
-          grep -q "libmpv available: True (.*CuePlayback.app/Contents/Frameworks/" "$REPORT"
-          grep -q "CuePlayback.app/Contents/Frameworks/assets/bin/libmpv" dyld.txt
-          if grep -E "(/opt/homebrew|/usr/local|/opt/local)/" dyld.txt || grep -F "$MPV_PREFIX/" dyld.txt; then
-            echo "::error::the app loaded libraries from outside the bundle"; exit 1
-          fi
-          cd "$GITHUB_WORKSPACE/dist"
-          shasum -a 256 -c "SHA256SUMS-macOS-${{ matrix.arch }}.txt"
+      # Independent of the build's own checks, on the DMG as shipped: checksum, every
+      # Mach-O exactly arm64, and a launch from the mounted DMG with an empty environment
+      # that must load libmpv from the app and nothing from Homebrew.
+      - name: "arm64: verify the DMG"
+        id: arm64_verify
+        env:
+          LIB_PREFIX: ${{ steps.arm64_libs.outputs.prefix }}
+        run: .ci-tools/scripts/verify_mac_dmg.sh arm64 dist/CuePlayback-macOS-arm64.dmg dist/SHA256SUMS-macOS-arm64.txt "$LIB_PREFIX"
 
-      - uses: actions/upload-artifact@v4
+      - name: "arm64: upload"
+        uses: actions/upload-artifact@v4
         with:
-          name: CuePlayback-macOS-${{ matrix.arch }}
+          name: CuePlayback-macOS-arm64
           path: |
-            dist/CuePlayback-macOS-${{ matrix.arch }}.dmg
-            dist/SHA256SUMS-macOS-${{ matrix.arch }}.txt
-            dist/CuePlayback-macOS-${{ matrix.arch }}-deps.txt
+            dist/CuePlayback-macOS-arm64.dmg
+            dist/SHA256SUMS-macOS-arm64.txt
+            dist/CuePlayback-macOS-arm64-deps.txt
+          if-no-files-found: error
+          compression-level: 0  # already compressed
+
+      # ----------------------------------------------------------------- x86_64 ----
+      # Runs even if the arm64 libraries or build failed, but not after failing tests.
+      # Each x86_64 step needs the one before it to have succeeded.
+      #
+      # Prebuilt osx-64 packages, no compiling: micromamba (a single static binary from
+      # its GitHub releases) creates an osx-64 environment with Python, mpv and ffmpeg from
+      # conda-forge only. The environment lives in $RUNNER_TEMP and is never activated;
+      # its python is always run as `arch -x86_64`. Full solver output stays in the log.
+      - name: "x86_64: install Python, mpv and ffmpeg (osx-64) from conda-forge"
+        id: x86_env
+        if: ${{ !cancelled() && steps.tests.outcome != 'failure' }}
+        timeout-minutes: 10
+        env:
+          MAMBA_ROOT_PREFIX: ${{ runner.temp }}/mamba-root
+        run: |
+          PREFIX="$RUNNER_TEMP/x86_64-env"
+          MM="$RUNNER_TEMP/micromamba"
+          curl -fsSL --retry 3 https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64 -o "$MM"
+          chmod +x "$MM"
+          echo "micromamba $(arch -x86_64 "$MM" --version)"
+          echo "::group::micromamba create python=$X86_PYTHON_VERSION pip mpv ffmpeg (conda-forge, osx-64)"
+          arch -x86_64 "$MM" create -y -v -p "$PREFIX" --platform osx-64 -c conda-forge --override-channels \
+            "python=$X86_PYTHON_VERSION" pip mpv ffmpeg </dev/null 2>&1
+          echo "::endgroup::"
+          # libmpv.dylib is the unversioned link to libmpv.2.dylib; take either.
+          MPV_LIB="$PREFIX/lib/libmpv.dylib"
+          [ -e "$MPV_LIB" ] || MPV_LIB="$PREFIX/lib/libmpv.2.dylib"
+          {
+            echo "prefix=$PREFIX"
+            echo "python=$PREFIX/bin/python"
+            echo "lib=$MPV_LIB"
+            echo "bin=$PREFIX/bin"
+          } >> "$GITHUB_OUTPUT"
+          python - "$PREFIX/conda-meta" > "$RUNNER_TEMP/deps-x86_64.txt" <<'PY'
+          import json, pathlib, sys
+          pkgs = {}
+          for f in pathlib.Path(sys.argv[1]).glob("*.json"):
+              rec = json.loads(f.read_text())
+              pkgs[rec["name"]] = rec
+          for label, name in (("libmpv", "mpv"), ("ffmpeg", "ffmpeg"), ("python", "python")):
+              rec = pkgs[name]
+              print(f"{label:7} conda-forge {name} {rec['version']} ({rec['build']})")
+          PY
+          cat "$RUNNER_TEMP/deps-x86_64.txt"
+
+      - name: "x86_64: Python, libmpv and ffmpeg are x86_64"
+        id: x86_check
+        if: ${{ !cancelled() && steps.x86_env.outcome == 'success' }}
+        env:
+          X86_PYTHON: ${{ steps.x86_env.outputs.python }}
+          MPV_LIB: ${{ steps.x86_env.outputs.lib }}
+          FFMPEG_BIN: ${{ steps.x86_env.outputs.bin }}
+        run: |
+          .ci-tools/scripts/check_mac_libs.sh x86_64 "$MPV_LIB" "$FFMPEG_BIN" "$X86_PYTHON"
+          arch -x86_64 "$X86_PYTHON" -c 'import platform, sys; print(sys.version); assert platform.machine() == "x86_64", platform.machine()'
+
+      - name: "x86_64: install dependencies"
+        id: x86_deps
+        if: ${{ !cancelled() && steps.x86_check.outcome == 'success' }}
+        env:
+          X86_PYTHON: ${{ steps.x86_env.outputs.python }}
+        run: |
+          arch -x86_64 "$X86_PYTHON" -m pip install -r requirements.txt
+          arch -x86_64 "$X86_PYTHON" -m pip list | grep -iE "^(PySide6|pyinstaller|python-mpv) "
+
+      # The same build_release.py, run by the x86_64 interpreter: PyInstaller bundles that
+      # Python and thins the universal2 Qt wheels to x86_64; the same bundle, architecture,
+      # signature and smoke-test checks apply (the smoke test runs under Rosetta).
+      - name: "x86_64: build CuePlayback.app and DMG"
+        id: x86_build
+        if: ${{ !cancelled() && steps.x86_deps.outcome == 'success' }}
+        env:
+          RELEASE_TAG: ${{ needs.tag.outputs.tag }}
+          X86_PYTHON: ${{ steps.x86_env.outputs.python }}
+          MPV_LIB: ${{ steps.x86_env.outputs.lib }}
+          FFMPEG_BIN: ${{ steps.x86_env.outputs.bin }}
+        run: |
+          TAG_ARGS=()
+          if [ -n "$RELEASE_TAG" ]; then TAG_ARGS=(--tag "$RELEASE_TAG"); fi
+          arch -x86_64 "$X86_PYTHON" scripts/build_release.py --arch x86_64 --mpv-lib "$MPV_LIB" --ffmpeg-dir "$FFMPEG_BIN" "${TAG_ARGS[@]}"
+          cp "$RUNNER_TEMP/deps-x86_64.txt" dist/CuePlayback-macOS-x86_64-deps.txt
+
+      - name: "x86_64: verify the DMG"
+        id: x86_verify
+        if: ${{ !cancelled() && steps.x86_build.outcome == 'success' }}
+        env:
+          LIB_PREFIX: ${{ steps.x86_env.outputs.prefix }}
+        run: .ci-tools/scripts/verify_mac_dmg.sh x86_64 dist/CuePlayback-macOS-x86_64.dmg dist/SHA256SUMS-macOS-x86_64.txt "$LIB_PREFIX"
+
+      - name: "x86_64: upload"
+        if: ${{ !cancelled() && steps.x86_verify.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: CuePlayback-macOS-x86_64
+          path: |
+            dist/CuePlayback-macOS-x86_64.dmg
+            dist/SHA256SUMS-macOS-x86_64.txt
+            dist/CuePlayback-macOS-x86_64-deps.txt
           if-no-files-found: error
           compression-level: 0
 
@@ -318,7 +359,7 @@ jobs:
   # holds back the Windows release: `release` waits only for build-windows and creates
   # the release; `release-macos` adds each architecture's DMG to that same release
   # whenever that architecture's build succeeded, including when it is re-run later
-  # ("Re-run failed jobs" re-runs the failed build-macos leg and then release-macos).
+  # ("Re-run failed jobs" re-runs build-macos, which builds both Macs, then release-macos).
   # Each platform and architecture publishes its own checksum and bundled-components
   # files, so no job overwrites another's.
   release:
@@ -356,9 +397,9 @@ jobs:
 
   release-macos:
     # Needs `release` too, so the release already exists and the jobs never race to
-    # create it. One leg per architecture. A matrix job's result is "failure" when any leg
-    # failed, so each leg checks for its own architecture's artifact instead: the arm64
-    # DMG still ships when the Intel build failed, and vice versa.
+    # create it. One leg per architecture. build-macos's result is "failure" when either
+    # architecture failed, so each leg checks for its own architecture's artifact instead:
+    # the arm64 DMG still ships when the x86_64 build failed, and vice versa.
     name: release-macos (${{ matrix.arch }})
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.build-macos.result != 'skipped' }}
     needs: [tag, build-macos, release]
@@ -380,7 +421,7 @@ jobs:
 
       - name: No ${{ matrix.arch }} build to publish
         if: ${{ steps.download.outcome != 'success' }}
-        run: echo "::warning::build-macos (${{ matrix.arch }}) did not succeed; re-run it to add CuePlayback-macOS-${{ matrix.arch }}.dmg"
+        run: echo "::warning::the ${{ matrix.arch }} part of build-macos did not succeed; re-run build-macos to add CuePlayback-macOS-${{ matrix.arch }}.dmg"
 
       - name: Checksums
         if: ${{ steps.download.outcome == 'success' }}

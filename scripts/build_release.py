@@ -10,8 +10,15 @@ and, unless ``--no-onefile``, a single-file ``dist/CuePlayback.exe``.
 macOS produces a native, single-architecture ``dist/CuePlayback.app`` plus
 ``dist/CuePlayback-macOS-<arch>.dmg`` and ``dist/SHA256SUMS-macOS-<arch>.txt``, where <arch> is
 ``arm64`` (Apple Silicon) or ``x86_64`` (Intel). ``--arch`` defaults to ``platform.machine()``;
-it must match the Python running the build (for x86_64 on Apple Silicon, run an x86_64 Python
-under Rosetta with Intel Homebrew in /usr/local). Every Mach-O in the app must be exactly that
+it must match the Python running the build. For x86_64 on Apple Silicon, run an x86_64 Python
+under Rosetta 2 with x86_64 libraries, as CI does with an osx-64 conda-forge environment::
+
+    micromamba create -p ./x86 --platform osx-64 -c conda-forge --override-channels python=3.11 pip mpv ffmpeg
+    arch -x86_64 ./x86/bin/python -m pip install -r requirements.txt
+    arch -x86_64 ./x86/bin/python scripts/build_release.py --arch x86_64 \
+        --mpv-lib ./x86/lib/libmpv.dylib --ffmpeg-dir ./x86/bin
+
+Every Mach-O in the app must be exactly that
 architecture (``lipo -archs``), so an arm64 library can never end up in the Intel app or vice versa.
 
 Native binaries bundled into ``assets/bin`` inside the app:
@@ -371,8 +378,9 @@ def main(argv: list[str]) -> int:
             raise SystemExit(
                 f"Cannot build {arch} with this {host_mac_arch()} Python: PyInstaller bundles the running "
                 f"interpreter and Homebrew only installs native libraries. "
-                + ("Run an x86_64 Python under Rosetta (arch -x86_64 /usr/local/bin/python3 "
-                   "scripts/build_release.py) with Intel Homebrew in /usr/local, or build on an Intel Mac."
+                + ("Run an x86_64 Python under Rosetta 2 (arch -x86_64 <python> scripts/build_release.py) "
+                   "with x86_64 libmpv and ffmpeg, e.g. an osx-64 conda-forge environment (see this "
+                   "script's docstring), or build on an Intel Mac."
                    if arch == "x86_64" else "Build on an Apple Silicon Mac."))
         log(f"macOS target architecture: {arch}")
     elif args.arch:
