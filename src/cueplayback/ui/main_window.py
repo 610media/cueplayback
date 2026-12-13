@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QKeyCombination, QObject, QPoint, QRectF, QRunnable, QSettings, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QKeyCombination, QObject, QPoint, QRect, QRectF, QRunnable, QSettings, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -16,7 +16,6 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QGuiApplication,
-    QImage,
     QKeyEvent,
     QKeySequence,
     QPainter,
@@ -100,7 +99,7 @@ from cueplayback.ui.cue_table import CueTableModel, CueTableView, external_drop_
 from cueplayback.ui.group_strip import GroupStrip
 from cueplayback.ui.media_info_panel import MediaInfoPanel
 from cueplayback.ui.output_manager import OutputManagerDialog
-from cueplayback.ui.output_window import OutputWindow
+from cueplayback.ui.output_window import OutputWindow, PreviewCompositor
 from cueplayback.ui.render_hub import RenderHub
 from cueplayback.ui.scrub_bar import ScrubBar
 from cueplayback.ui.show_control import (
@@ -120,9 +119,6 @@ from cueplayback.utils.paths import bin_dir, expected_libmpv_name
 
 log = logging.getLogger(__name__)
 
-PREVIEW_FPS = 10
-PREVIEW_MAX_PIXELS = 1280 * 720  # confidence-monitor readback budget (device pixels)
-PREVIEW_PAUSED_INTERVAL_S = 0.5  # paused & nothing animating: 2 fps is plenty
 GO_DEBOUNCE_S = 0.25  # swallow accidental double GO
 MEDIA_FILTER = "Media files (" + " ".join(f"*{e}" for e in sorted(MEDIA_EXTENSIONS)) + ");;All files (*)"
 IMAGE_FILTER = "Images (" + " ".join(f"*{e}" for e in sorted(IMAGE_EXTENSIONS)) + ")"
@@ -1070,6 +1066,11 @@ class TimecodeLabel(QLabel):
         self._fit_key: tuple | None = None
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setFixedHeight(self.MAX_PX + 6)
+        # Updated on every playback tick. Opaque (it paints the readout's recessed fill
+        # itself, inside the readout's padding), so a tick repaints only this label and
+        # never the readout frame, column, splitter and window behind it.
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self._fill = QColor(styles.RECESSED)
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return QSize(80, self.MAX_PX + 6)
@@ -1092,6 +1093,7 @@ class TimecodeLabel(QLabel):
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
+        p.fillRect(self.rect(), self._fill)
         p.setFont(self._fitted_font())
         p.setPen(self.palette().color(QPalette.ColorRole.WindowText))
         p.drawText(self.contentsRect(), int(self.alignment()), self.text())
@@ -1104,8 +1106,9 @@ class TimecodeLabel(QLabel):
 class PreviewStage(QWidget):
     """Dark matte with a faint checkerboard behind the program monitor, plus a badge.
 
-    The checkerboard tile is painted once and reused; the monitor itself is a QLabel
-    fed by the (rate-limited, idle-free) preview grab.
+    The checkerboard tile is painted once and reused. The monitor is a
+    ``PreviewCompositor`` (GPU, display rate) letterboxed to the previewed output's
+    aspect ratio; ``screen`` is a text label used only when there is no video engine.
     """
 
     TILE = 12
@@ -1126,9 +1129,42 @@ class PreviewStage(QWidget):
         self.screen.setObjectName("previewScreen")
         self.screen.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.screen.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.monitor: QWidget | None = None
+        self._aspect = 16 / 9
         self.badge = QLabel(self)
         self.badge.setObjectName("hwBadge")
         self.badge.hide()
+
+    def set_monitor(self, monitor: QWidget) -> None:
+        """Show ``monitor`` (the GL confidence monitor) instead of the text label."""
+        self.monitor = monitor
+        monitor.setParent(self)
+        self.screen.hide()
+        monitor.show()
+        self.badge.raise_()
+        self._place_monitor()
+
+    def set_aspect(self, width: int, height: int) -> None:
+        aspect = width / height if width > 0 and height > 0 else 16 / 9
+        if abs(aspect - self._aspect) > 1e-4:
+            self._aspect = aspect
+            self._place_monitor()
+
+    def monitor_rect(self) -> QRect:
+        """Largest rectangle of the output's aspect ratio inside the stage's border."""
+        area = self.rect().adjusted(1, 1, -1, -1)
+        w, h = area.width(), area.height()
+        if w <= 0 or h <= 0:
+            return QRect()
+        if w / h > self._aspect:
+            w = max(1, round(h * self._aspect))
+        else:
+            h = max(1, round(w / self._aspect))
+        return QRect(area.x() + (area.width() - w) // 2, area.y() + (area.height() - h) // 2, w, h)
+
+    def _place_monitor(self) -> None:
+        if self.monitor is not None:
+            self.monitor.setGeometry(self.monitor_rect())
 
     def set_badge(self, text: str) -> None:
         if not text:
@@ -1145,6 +1181,7 @@ class PreviewStage(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         self.screen.setGeometry(self.rect())
+        self._place_monitor()
         self._place_badge()
         super().resizeEvent(event)
 
@@ -1181,8 +1218,6 @@ class MainWindow(QMainWindow):
         self._scrub_duration: float | None = None
         self._last_seek = 0.0
         self._last_load = 0.0
-        self._last_preview = 0.0
-        self._preview_idle_done = False
         self._last_status = PlaybackStatus()
         self.recent = RecentFiles()
         # Phase 4: show control. Everything here is idle until the operator enables it.
@@ -1220,10 +1255,6 @@ class MainWindow(QMainWindow):
         self._keys = TransportKeyFilter(self)
         QApplication.instance().installEventFilter(self._keys)
 
-        self._preview_timer = QTimer(self)
-        self._preview_timer.setInterval(1000 // PREVIEW_FPS)
-        self._preview_timer.timeout.connect(self._update_preview)
-        self._preview_timer.start()
         self._info_timer = QTimer(self)
         self._info_timer.setInterval(500)
         self._info_timer.timeout.connect(self._update_media_info)
@@ -1608,9 +1639,17 @@ class MainWindow(QMainWindow):
 
         # Hero preview: dark matte / checkerboard stage with an fps / hwdec badge
         self.stage = PreviewStage()
-        self.preview = self.stage.screen
+        self.monitor: PreviewCompositor | None = None
         if not self.engine.available:
-            self.preview.setText("NO VIDEO ENGINE\nlibmpv not found")
+            self.stage.screen.setText("NO VIDEO ENGINE\nlibmpv not found")
+        elif not self.hub.ok:
+            self.stage.screen.setText("NO VIDEO OUTPUT\nOpenGL unavailable")
+        else:
+            # GPU confidence monitor: draws from the render hub's textures whenever mpv
+            # has a new frame, like the output itself (no readback, no polling timer).
+            self.monitor = PreviewCompositor(self.engine, self.hub)
+            self.stage.set_monitor(self.monitor)
+        self.preview: QWidget = self.monitor if self.monitor is not None else self.stage.screen
         self.hw_badge = self.stage.badge
         lay.addWidget(self.stage, 1)
 
@@ -1867,40 +1906,17 @@ class MainWindow(QMainWindow):
             self._fire(target)
 
     # ---------------------------------------------------------------- preview
-    def _update_preview(self) -> None:
-        if not self.isVisible() or self.isMinimized():
+    def _sync_preview_source(self) -> None:
+        """Point the confidence monitor at the previewed output and match its shape."""
+        if self.monitor is None or not self.outputs:
             return
-        eng = self.engine
-        card = self.preview_output.compositor.test_card is not None
-        busy = eng.is_active or eng.is_animating or card
-        now = time.monotonic()
-        if not busy:
-            if self._preview_idle_done:
-                return  # nothing changes on air: no GPU readback at all
-            self._preview_idle_done = True  # one last grab so the monitor shows black
-        else:
-            self._preview_idle_done = False
-            recently_seeked = now - self._last_seek < 0.6
-            if eng.is_paused and not eng.is_animating and not card and not recently_seeked:
-                if now - self._last_preview < PREVIEW_PAUSED_INTERVAL_S:
-                    return
-        self._last_preview = now
-        target = self.preview.contentsRect().size()
-        if target.width() <= 0 or target.height() <= 0:
-            return
-        # Read back at most PREVIEW_MAX_PIXELS: the hero monitor is large, and on a
-        # high-DPI laptop a native-resolution readback costs ~5x more GPU->CPU time.
-        dpr = self.preview.devicePixelRatioF()
-        scale = min(dpr, (PREVIEW_MAX_PIXELS / max(1, target.width() * target.height())) ** 0.5)
-        want = QSize(max(1, int(target.width() * scale)), max(1, int(target.height() * scale)))
-        img: QImage = self.preview_output.compositor.grab_preview(want)
-        if img.isNull():
-            return
-        if img.width() > want.width() + 1 or img.height() > want.height() + 1:
-            img = img.scaled(want, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
-        pix = QPixmap.fromImage(img)
-        pix.setDevicePixelRatio(scale)  # drawn at the label's logical size
-        self.preview.setPixmap(pix)
+        comp = self.preview_output.compositor
+        self.monitor.set_source(comp)
+        self.stage.set_aspect(*comp.pixel_size())
+
+    def _on_output_resized(self, output_id: str, _w: int, _h: int) -> None:
+        if output_id == self._preview_id:
+            self._sync_preview_source()
 
     def _on_media_section_toggled(self, expanded: bool) -> None:
         """Live media info polls only while its section is open."""
@@ -2344,7 +2360,7 @@ class MainWindow(QMainWindow):
 
     def _on_preview_combo(self, index: int) -> None:
         self._preview_id = self.preview_combo.itemData(index) or self.show_doc.main_output.id
-        self._preview_idle_done = False
+        self._sync_preview_source()
         self._rebuild_output_selector()
 
     def _on_screen_removed(self, screen: QScreen) -> None:
@@ -2411,6 +2427,7 @@ class MainWindow(QMainWindow):
             win = self.outputs.get(cfg.id)
             if win is None:
                 win = OutputWindow(self.engine, self.hub, cfg.id, cfg.name, show.instance_name)
+                win.compositor.sizeChanged.connect(self._on_output_resized)
                 self.outputs[cfg.id] = win
             win.set_names(cfg.name, show.instance_name)
             screen = next((s for s in QGuiApplication.screens() if s.name() == cfg.screen_name), None)
@@ -2428,6 +2445,7 @@ class MainWindow(QMainWindow):
         self.outputs = {oid: self.outputs[oid] for oid in wanted}
         if self._preview_id not in self.outputs:
             self._preview_id = show.main_output.id
+        self._sync_preview_source()
         self._sync_card_buttons()
         self._rebuild_output_selector()
         self.activateWindow()
@@ -2484,7 +2502,8 @@ class MainWindow(QMainWindow):
         on = self._any_test_card()
         self.card_btn.setChecked(on)
         self.act_test_card.setChecked(on)
-        self._preview_idle_done = False
+        if self.monitor is not None:
+            self.monitor.update()
 
     def set_output_test_card(self, output_id: str, on: bool) -> None:
         cfg = self.show_doc.output(output_id)
@@ -2510,6 +2529,8 @@ class MainWindow(QMainWindow):
             for win in self.outputs.values():
                 if win.compositor.test_card is not None:
                     win.compositor.set_test_card(self.show_doc.test_card)
+            if self.monitor is not None:
+                self.monitor.update()
 
     def configure_outputs(self) -> None:
         dlg = OutputManagerDialog(self.show_doc, self.engine.audio_devices(), self)
@@ -2950,11 +2971,13 @@ class MainWindow(QMainWindow):
         self.countdown.shutdown()
         for win in self.outputs.values():
             win.compositor.set_sink(None)
-        self._preview_timer.stop()
         self._info_timer.stop()
         self._badge_timer.stop()
         self.waveforms.shutdown()
         self.engine.hard_stop()
+        if self.monitor is not None:
+            self.monitor.set_source(None)
+            self.monitor.release()
         for win in self.outputs.values():
             win.compositor.set_test_card(None)
             win.compositor.release()

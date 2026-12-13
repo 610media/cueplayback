@@ -18,7 +18,7 @@ lines even at 60 fps.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPainterPath, QPaintEvent, QPen, QPixmap
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
@@ -108,12 +108,24 @@ class ScrubBar(QWidget):
     def media_window(self) -> tuple[float, float]:
         return self._window
 
+    # Playhead: 2 px line plus a triangle of radius <= 5, antialiased.
+    HEAD_PAD = 7
+
     def set_progress(self, fraction: float | None) -> None:
         f = 0.0 if fraction is None else max(0.0, min(1.0, fraction))
         if abs(f - self._fraction) > 1e-4:
-            self._fraction = f
+            old, self._fraction = self._fraction, f
             if not self.dragging:
-                self.update()
+                # Called on every playback tick: repaint only the strip the playhead and the
+                # played tint moved through, not the whole bar (ruler and waveform are cached).
+                self.update(self.head_span(old, f))
+
+    def head_span(self, a: float, b: float) -> QRect:
+        """Pixels that change when the playhead moves from fraction ``a`` to ``b``."""
+        xa, xb = self._playable_x(a), self._playable_x(b)
+        pad = self.HEAD_PAD
+        return QRectF(min(xa, xb) - pad, 0, abs(xb - xa) + 2 * pad, self.height()).toAlignedRect() \
+            .intersected(self.rect())
 
     def set_seekable(self, seekable: bool) -> None:
         if seekable != self._seekable:

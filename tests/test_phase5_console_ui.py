@@ -684,3 +684,104 @@ def test_live_polling_stays_off_mpv_while_loading_or_seeking(window, monkeypatch
     w._last_seek = time.monotonic()
     w._update_media_info()
     assert calls == []
+
+
+# --------------------------------------------------------------------------- #
+# Confidence monitor: GPU, display rate; high-frequency readouts repaint locally
+# --------------------------------------------------------------------------- #
+def test_preview_is_a_gpu_monitor_of_the_output_not_a_polled_readback(window):
+    from cueplayback.ui import main_window
+    from cueplayback.ui.output_window import PreviewCompositor, VideoCompositor
+
+    w = window
+    # No fixed-rate grab timer, no QImage readback path left in the console.
+    assert not hasattr(w, "_preview_timer") and not hasattr(w, "_update_preview")
+    assert not hasattr(main_window, "PREVIEW_FPS")
+    if w.monitor is None:  # offscreen test platform without a video engine / OpenGL
+        assert w.preview is w.stage.screen and w.stage.screen.text()
+        return
+    assert isinstance(w.monitor, PreviewCompositor) and w.preview is w.monitor
+    assert w.monitor.source is w.preview_output.compositor
+    assert isinstance(w.monitor.source, VideoCompositor)
+
+
+def test_preview_compositor_mirrors_its_source(app):
+    from cueplayback.core.playback_engine import PlaybackEngine
+    from cueplayback.ui.output_window import PreviewCompositor
+    from cueplayback.ui.render_hub import RenderHub
+
+    engine = PlaybackEngine()
+    hub = RenderHub(engine)
+    mon = PreviewCompositor(engine, hub)
+    sizes = []
+    mon.sizeChanged.connect(lambda *a: sizes.append(a))
+    assert mon.source is None and mon.output_id == "main" and mon.source_size() == (1920, 1080)
+
+    class Source:  # stand-in for an output window's VideoCompositor
+        output_id, output_name, test_card = "side", "Side Screen", None
+
+        def pixel_size(self):
+            return (1280, 1024)
+
+    src = Source()
+    mon.set_source(src)
+    assert mon.output_id == "side" and mon.source_size() == (1280, 1024)
+    mon.resizeGL(300, 200)  # the monitor never asks the hub for textures at its own size
+    assert sizes == [] and "side" not in hub.output_sizes
+    mon.set_source(None)
+    assert mon.output_id == "main"
+    # Repaints are driven by new mpv frames / layout changes, like the output itself.
+    assert hub.receivers("2framesReady()") >= 1 and engine.receivers("2frameDirty()") >= 1
+
+
+@pytest.mark.parametrize("aspect, expect", [((1920, 1080), (698, 393)), ((1080, 1920), (221, 393)),
+                                            ((1280, 1024), (491, 393))])
+def test_preview_stage_letterboxes_to_the_output_aspect(app, aspect, expect):
+    from PySide6.QtWidgets import QWidget
+
+    from cueplayback.ui.main_window import PreviewStage
+
+    stage = PreviewStage()
+    stage.resize(700, 395)
+    monitor = QWidget()
+    stage.set_monitor(monitor)
+    stage.set_aspect(*aspect)
+    r = stage.monitor_rect()
+    assert (r.width(), r.height()) == expect
+    assert stage.rect().adjusted(1, 1, -1, -1).contains(r)  # inside the 1 px border
+    assert monitor.geometry() == r and stage.screen.isHidden()
+
+
+def test_playback_ticks_repaint_only_the_readouts_and_the_playhead(window, app):
+    """Status updates must never invalidate the preview stage, nor make the window repaint
+    the column behind the timecodes; the scrubber repaints just the playhead strip."""
+    from PySide6.QtCore import QObject
+
+    w = window
+    w.resize(1520, 940)
+    w.show()
+    wait(0.2)
+    w._on_status(PlaybackStatus(active=True, cue_name="Clip", duration=60.0, seekable=True,
+                                elapsed=1.0, remaining=59.0))
+    wait(0.1)
+    painted: dict[str, list] = {}
+
+    class Spy(QObject):
+        def eventFilter(self, obj, event):  # noqa: N802
+            if event.type() == QEvent.Type.Paint:
+                painted.setdefault(obj.objectName() or type(obj).__name__, []).append(event.rect())
+            return False
+
+    spy = Spy()
+    app.installEventFilter(spy)
+    try:
+        for i in range(30):
+            el = 1.0 + (i + 1) / 30
+            w._on_status(PlaybackStatus(active=True, cue_name="Clip", duration=60.0, seekable=True,
+                                        elapsed=el, remaining=60.0 - el))
+            app.processEvents()
+    finally:
+        app.removeEventFilter(spy)
+    assert set(painted) <= {"ScrubBar", "timecodeElapsed", "timecodeRemaining"}, sorted(painted)
+    assert painted.get("timecodeElapsed") and painted.get("ScrubBar")
+    assert all(r.width() <= 2 * w.scrub.HEAD_PAD + 4 for r in painted["ScrubBar"])  # not the whole bar

@@ -6,6 +6,11 @@ with a tiny shader that implements per-group opacity and the Normal / Additive /
 Multiply blend modes, canvas slicing (sub-rectangles of a group texture) and wipes
 (clipped rectangles). An output with nothing on air clears to black and costs
 almost nothing.
+
+The operator's confidence monitor is a ``PreviewCompositor``: the same drawing, from
+the same GPU textures, into a GL widget in the console. It repaints whenever the
+hub has a new frame, exactly like the output it mirrors, so it is as smooth as the
+output: no timer, no GPU->CPU readback, no QImage copies.
 """
 
 from __future__ import annotations
@@ -243,11 +248,18 @@ class VideoCompositor(QOpenGLWidget):
         f.glViewport(0, 0, w, h)
         f.glClearColor(0.0, 0.0, 0.0, 1.0)
         f.glClear(GL_COLOR_BUFFER_BIT)
+        self._compose(f, w, h, self.test_card)
+
+    def _compose(self, f, w: int, h: int, card: TestCardSettings | None) -> None:
+        """Draw this output's groups (and test card) laid out for a ``w`` x ``h`` output.
+
+        The quads go to whatever viewport is set: the output's own pixels here, the
+        (smaller) confidence monitor in ``PreviewCompositor``.
+        """
         if self._program is None:
             return
         show = self.engine.show
         items = build_draw_list(show, self.engine.frames(), self.output_id, w, h) if show is not None else []
-        card = self.test_card
         self.items_drawn = len(items)
         if not items and card is None:
             return
@@ -355,6 +367,58 @@ class VideoCompositor(QOpenGLWidget):
             return fbo.toImage()
         finally:
             self.doneCurrent()
+
+
+class PreviewCompositor(VideoCompositor):
+    """The console's confidence monitor for one output, drawn on the GPU at display rate.
+
+    It composites the same draw list as the output (laid out at the output's own pixel
+    size, so canvases, wipes and blend modes look identical) from the hub's textures,
+    scaled into this widget. Like the output, it repaints when mpv signals a new frame
+    (``RenderHub.framesReady``, driven by mpv's update callback) or the layout changes
+    (``frameDirty``), with the default vsync'd swap interval. It never resizes the hub's
+    textures: those stay at the output's resolution.
+    """
+
+    def __init__(self, engine: PlaybackEngine, hub: RenderHub, parent: QWidget | None = None) -> None:
+        super().__init__(engine, hub, MAIN_OUTPUT_ID, parent)
+        self.source: VideoCompositor | None = None
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def set_source(self, source: VideoCompositor | None) -> None:
+        """Mirror ``source`` (an output window's compositor)."""
+        if source is self.source:
+            return
+        self.source = source
+        self.output_id = source.output_id if source is not None else MAIN_OUTPUT_ID
+        self.update()
+
+    def source_size(self) -> tuple[int, int]:
+        """Pixel size of the mirrored output (its layout and aspect ratio)."""
+        return self.source.pixel_size() if self.source is not None else (1920, 1080)
+
+    def resizeGL(self, w: int, h: int) -> None:  # noqa: N802 - never re-size the hub's textures
+        pass
+
+    def _paint(self, ctx: QOpenGLContext) -> None:
+        f = ctx.functions()
+        w, h = self.pixel_size()
+        f.glBindFramebuffer(GL_FRAMEBUFFER, self.defaultFramebufferObject())
+        f.glViewport(0, 0, w, h)
+        f.glClearColor(0.0, 0.0, 0.0, 1.0)
+        f.glClear(GL_COLOR_BUFFER_BIT)
+        src = self.source
+        card = src.test_card if src is not None else None
+        if src is not None:
+            self.output_name = src.output_name
+        # The moving sync bar needs display-rate repaints here too, only while it is shown.
+        if card is not None and card.sync_bar:
+            if not self._card_timer.isActive():
+                self._card_timer.start()
+        elif self._card_timer.isActive():
+            self._card_timer.stop()
+        ow, oh = self.source_size()
+        self._compose(f, ow, oh, card)  # output coordinates -> NDC -> this widget's viewport
 
 
 class OutputWindow(QWidget):
