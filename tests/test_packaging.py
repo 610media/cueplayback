@@ -134,8 +134,14 @@ def test_intel_mac_uses_prebuilt_conda_forge_libraries():
     mac = workflow_jobs((ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8"))["build-macos"]
     conda = _mac_step(mac, "Install prebuilt mpv (libmpv + ffmpeg) from conda-forge")
     assert "if: ${{ matrix.libs == 'conda-forge' }}" in conda and "timeout-minutes: 8" in conda
-    assert "https://micro.mamba.pm/api/micromamba/osx-64/latest" in conda
-    assert '--channel conda-forge --override-channels' in conda and '"mpv=$MPV_CONDA_VERSION" ffmpeg' in conda
+    # The static binary straight from GitHub releases: no API lookup, no archive to unpack.
+    url = "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64"
+    assert f'curl -fsSL --retry 3 {url} -o "$MM"' in conda and 'chmod +x "$MM"' in conda
+    assert "micro.mamba.pm" not in conda and "tar " not in conda
+    assert "--channel conda-forge --override-channels --platform osx-64" in conda
+    assert '"mpv=$MPV_CONDA_VERSION" ffmpeg' in conda
+    # deps.txt from conda's per-package records, not `micromamba list --json`.
+    assert 'python - "$ENV_DIR/conda-meta" > deps.txt' in conda and "list --json" not in conda
     assert 'echo "MPV_LIB=$ENV_DIR/lib/libmpv.dylib"' in conda and 'echo "FFMPEG_BIN=$ENV_DIR/bin"' in conda
     assert 'echo "MPV_PREFIX=$ENV_DIR"' in conda and "> deps.txt" in conda
     assert "brew " not in conda

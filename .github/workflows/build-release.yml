@@ -143,30 +143,37 @@ jobs:
           } >> "$GITHUB_ENV"
           { echo "libmpv  Homebrew mpv $(brew list --versions mpv)"; echo "ffmpeg  Homebrew $(brew list --versions ffmpeg)"; } > deps.txt
 
-      # Prebuilt osx-64 packages: no compiling. micromamba is a single static binary from
-      # the conda project; the environment lives in $RUNNER_TEMP and is never activated, so
-      # only libmpv, ffmpeg, ffprobe and the dylibs they load are taken from it.
+      # Prebuilt osx-64 packages: no compiling. micromamba is a single static binary,
+      # downloaded straight from its GitHub releases; the environment lives in $RUNNER_TEMP
+      # and is never activated, so only libmpv, ffmpeg, ffprobe and the dylibs they load
+      # are taken from it. Versions for deps.txt come from conda-meta/*.json, conda's own
+      # per-package records (the `micromamba list --json` layout changes between releases).
       - name: Install prebuilt mpv (libmpv + ffmpeg) from conda-forge
         if: ${{ matrix.libs == 'conda-forge' }}
         timeout-minutes: 8
         run: |
-          curl -fsSL --retry 3 https://micro.mamba.pm/api/micromamba/osx-64/latest | tar -xj -C "$RUNNER_TEMP" bin/micromamba
-          MM="$RUNNER_TEMP/bin/micromamba"
+          MM="$RUNNER_TEMP/micromamba"
+          curl -fsSL --retry 3 https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64 -o "$MM"
+          chmod +x "$MM"
+          "$MM" --version
           ENV_DIR="$RUNNER_TEMP/mpv-env"
-          "$MM" create --yes --quiet --prefix "$ENV_DIR" --channel conda-forge --override-channels \
+          "$MM" create --yes --quiet --root-prefix "$RUNNER_TEMP/mamba-root" --prefix "$ENV_DIR" \
+            --channel conda-forge --override-channels --platform osx-64 \
             "mpv=$MPV_CONDA_VERSION" ffmpeg </dev/null
           {
             echo "MPV_PREFIX=$ENV_DIR"
             echo "MPV_LIB=$ENV_DIR/lib/libmpv.dylib"
             echo "FFMPEG_BIN=$ENV_DIR/bin"
           } >> "$GITHUB_ENV"
-          "$MM" list --prefix "$ENV_DIR" --json > "$RUNNER_TEMP/mpv-env.json"
-          python - "$RUNNER_TEMP/mpv-env.json" > deps.txt <<'PY'
-          import json, sys
-          pkgs = {p["name"]: p for p in json.load(open(sys.argv[1]))}
+          python - "$ENV_DIR/conda-meta" > deps.txt <<'PY'
+          import json, pathlib, sys
+          pkgs = {}
+          for f in pathlib.Path(sys.argv[1]).glob("*.json"):
+              rec = json.loads(f.read_text())
+              pkgs[rec["name"]] = rec
           for label, name in (("libmpv", "mpv"), ("ffmpeg", "ffmpeg")):
-              p = pkgs[name]
-              print(f"{label:7} conda-forge {name} {p['version']} ({p['build_string']})")
+              rec = pkgs[name]
+              print(f"{label:7} conda-forge {name} {rec['version']} ({rec['build']})")
           PY
 
       # Whatever the source, libmpv, ffmpeg and ffprobe must be real files of exactly this
