@@ -98,7 +98,7 @@
           <thead><tr><th></th><th>Windows</th><th>macOS</th></tr></thead>
           <tbody>
             <tr><td>Operating system</td><td>Windows 10 or 11, 64-bit</td><td>macOS 12 Monterey or later</td></tr>
-            <tr><td>Processor</td><td>64-bit Intel or AMD</td><td>Intel, or Apple silicon through Rosetta 2</td></tr>
+            <tr><td>Processor</td><td>64-bit Intel or AMD</td><td>Apple Silicon (M1, M2, M3, M4 and later) or Intel (x86_64), each with its own native download</td></tr>
             <tr><td>Graphics</td><td colspan="2">A GPU with current drivers and OpenGL 3.2 support. Hardware video decoding is used when the GPU supports the codec.</td></tr>
             <tr><td>Displays</td><td colspan="2">One display runs the console. Each extra display, projector or LED processor can be an output. A single screen works too, using windowed test mode.</td></tr>
             <tr><td>Storage</td><td colspan="2">At least 1 GB free for the app, plus your media. Keep show media on a fast local SSD.</td></tr>
@@ -118,13 +118,24 @@
       <pre><code>Get-FileHash .\CuePlayback.exe -Algorithm SHA256</code></pre>
 
       <h3 id="ch1-3"><span class="sn">1.3</span>Installing on macOS</h3>
+      <p>There are two macOS downloads, one native build for each kind of Mac. Neither needs Rosetta.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Your Mac</th><th>Download</th><th>Checksum file</th></tr></thead>
+          <tbody>
+            <tr><td>Apple Silicon: M1, M2, M3, M4 and later</td><td><code>CuePlayback-macOS-arm64.dmg</code></td><td><code>SHA256SUMS-macOS-arm64.txt</code></td></tr>
+            <tr><td>Intel (x86_64)</td><td><code>CuePlayback-macOS-x86_64.dmg</code></td><td><code>SHA256SUMS-macOS-x86_64.txt</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Not sure which you have? Open the Apple menu → <b>About This Mac</b>. An Apple Silicon Mac lists a <b>Chip</b> (for example “Apple M2”); an Intel Mac lists a <b>Processor</b> (for example “Intel Core i7”). The Apple Silicon download won't open on an Intel Mac: macOS reports that the application isn't supported on this Mac.</p>
       <ol>
-        <li>Open <code>CuePlayback-macOS.dmg</code> and drag <b>CuePlayback</b> onto the <b>Applications</b> shortcut.</li>
+        <li>Open the <code>.dmg</code> for your Mac and drag <b>CuePlayback</b> onto the <b>Applications</b> shortcut.</li>
         <li>The first time, open it from Applications with <b>Control-click (right-click) → Open</b>, then click <b>Open</b>. This release isn't notarized yet. If macOS still refuses, go to <b>System Settings → Privacy &amp; Security</b> and click <b>Open Anyway</b>.</li>
-        <li>On a Mac with Apple silicon, macOS offers to install <b>Rosetta</b> the first time. Accept it. The 1.0 app is an Intel build, and hardware video decoding still works through Rosetta.</li>
       </ol>
-      <p>To check the download, compare it with <code>SHA256SUMS-macOS.txt</code>:</p>
-      <pre><code>shasum -a 256 ~/Downloads/CuePlayback-macOS.dmg</code></pre>
+      <p>To check the download, compare its checksum with the matching file, <code>SHA256SUMS-macOS-arm64.txt</code> or <code>SHA256SUMS-macOS-x86_64.txt</code>:</p>
+      <pre><code>shasum -a 256 ~/Downloads/CuePlayback-macOS-arm64.dmg    # Apple Silicon
+shasum -a 256 ~/Downloads/CuePlayback-macOS-x86_64.dmg   # Intel</code></pre>
       <p>On macOS, double-clicking a <code>.cueplay</code> show file opens it in CuePlayback.</p>
 
       <h3 id="ch1-4"><span class="sn">1.4</span>First launch</h3>
@@ -143,7 +154,7 @@
           <li>Screen capture of cueplayback.net: click <b>Download for Windows</b>, point out the version badge and the portable .zip link.</li>
           <li>Windows: run the exe → SmartScreen → <b>More info</b> → <b>Run anyway</b>. Then show the portable zip: extract and run.</li>
           <li>Optional aside: <code>Get-FileHash</code> compared against <code>SHA256SUMS-Windows.txt</code>.</li>
-          <li>macOS: open the DMG → drag to Applications → Control-click → <b>Open</b> → <b>Open</b>; accept the Rosetta prompt on Apple silicon.</li>
+          <li>macOS: show the two Mac buttons and Apple menu → About This Mac (Chip vs Processor) → open the matching DMG → drag to Applications → Control-click → <b>Open</b> → <b>Open</b>.</li>
           <li>First launch: pan across the empty console. Callouts for the three columns (detail comes in Episode 2).</li>
           <li>Close: where caches and logs live, and the note that it runs fully offline.</li>
         </ol>

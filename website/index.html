@@ -63,18 +63,24 @@
   <a class="btn btn-download btn-primary" data-platform="windows" data-asset="CuePlayback.exe" href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback.exe">
     <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg><span class="lbl">Download for Windows<small>Windows 10 &amp; 11 · 64-bit · .exe<span data-asset-size="CuePlayback.exe"></span></small></span>
   </a>
-  <a class="btn btn-download" data-platform="macos" data-asset="CuePlayback-macOS.dmg" href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback-macOS.dmg">
-    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg><span class="lbl">Download for macOS<small>macOS 12+ · Intel &amp; Apple Silicon · .dmg<span data-asset-size="CuePlayback-macOS.dmg"></span></small></span>
+  <a class="btn btn-download" data-platform="macos-arm64" data-asset="CuePlayback-macOS-arm64.dmg" href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback-macOS-arm64.dmg">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg><span class="lbl">Download for macOS (Apple Silicon)<small>M1, M2, M3, M4 &amp; later · macOS 12+ · .dmg<span data-asset-size="CuePlayback-macOS-arm64.dmg"></span></small></span>
+  </a>
+  <a class="btn btn-download" data-platform="macos-x86_64" data-asset="CuePlayback-macOS-x86_64.dmg" href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback-macOS-x86_64.dmg">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg><span class="lbl">Download for macOS (Intel)<small>Intel Macs · x86_64 · macOS 12+ · .dmg<span data-asset-size="CuePlayback-macOS-x86_64.dmg"></span></small></span>
   </a>
 </div>
 <p class="download-note" data-platform-note="windows" aria-live="polite"></p>
-<p class="download-note" data-platform-note="macos" aria-live="polite"></p>
+<p class="download-note" data-platform-note="macos-arm64" aria-live="polite"></p>
+<p class="download-note" data-platform-note="macos-x86_64" aria-live="polite"></p>
 <div class="download-meta" id="hero-download-meta">
   <span class="badge badge-version"><span class="dot" aria-hidden="true"></span><span data-release-version>Latest release</span></span>
   <span data-release-date></span>
   <span><a data-asset="CuePlayback-Windows-x64.zip" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback-Windows-x64.zip">Windows portable .zip</a><span data-asset-size="CuePlayback-Windows-x64.zip"></span></span>
   <span><a data-asset="SHA256SUMS-Windows.txt" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/SHA256SUMS-Windows.txt">SHA-256 (Windows)</a></span>
-  <span><a data-asset="SHA256SUMS-macOS.txt" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/SHA256SUMS-macOS.txt">SHA-256 (macOS)</a></span>
+  <span><a data-asset="SHA256SUMS-macOS-arm64.txt" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/SHA256SUMS-macOS-arm64.txt">SHA-256 (Apple Silicon)</a><code class="sha" data-asset-sha256="CuePlayback-macOS-arm64.dmg"></code></span>
+  <span><a data-asset="SHA256SUMS-macOS-x86_64.txt" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/SHA256SUMS-macOS-x86_64.txt">SHA-256 (Intel)</a><code class="sha" data-asset-sha256="CuePlayback-macOS-x86_64.dmg"></code></span>
+  <span><a href="manual.html#ch1-3">Which Mac do I have?</a></span>
   <span><a href="manual.html#ch1">Install guide</a></span>
 </div>
       </div>
@@ -463,9 +469,9 @@
       <div class="card a1">
         <h3>macOS: Gatekeeper</h3>
         <ol class="steps">
+          <li>Pick the download for your Mac: <b>Apple Silicon</b> (M1, M2, M3, M4 and later) or <b>Intel</b>. Both are native, so neither needs Rosetta.</li>
           <li>Open the <code>.dmg</code> and drag <b>CuePlayback</b> to <b>Applications</b>.</li>
           <li>In Applications, <b>Control-click (right-click) CuePlayback → Open</b>, then click <b>Open</b> in the dialog.</li>
-          <li>On an Apple silicon Mac, accept the prompt to install <b>Rosetta</b> if it appears.</li>
         </ol>
         <p class="small muted">If macOS still blocks it, go to <b>System Settings → Privacy &amp; Security</b> and click <b>Open Anyway</b>.</p>
       </div>
@@ -485,18 +491,24 @@
   <a class="btn btn-download btn-primary" data-platform="windows" data-asset="CuePlayback.exe" href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback.exe">
     <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg><span class="lbl">Download for Windows<small>Windows 10 &amp; 11 · 64-bit · .exe<span data-asset-size="CuePlayback.exe"></span></small></span>
   </a>
-  <a class="btn btn-download" data-platform="macos" data-asset="CuePlayback-macOS.dmg" href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback-macOS.dmg">
-    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg><span class="lbl">Download for macOS<small>macOS 12+ · Intel &amp; Apple Silicon · .dmg<span data-asset-size="CuePlayback-macOS.dmg"></span></small></span>
+  <a class="btn btn-download" data-platform="macos-arm64" data-asset="CuePlayback-macOS-arm64.dmg" href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback-macOS-arm64.dmg">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg><span class="lbl">Download for macOS (Apple Silicon)<small>M1, M2, M3, M4 &amp; later · macOS 12+ · .dmg<span data-asset-size="CuePlayback-macOS-arm64.dmg"></span></small></span>
+  </a>
+  <a class="btn btn-download" data-platform="macos-x86_64" data-asset="CuePlayback-macOS-x86_64.dmg" href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback-macOS-x86_64.dmg">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg><span class="lbl">Download for macOS (Intel)<small>Intel Macs · x86_64 · macOS 12+ · .dmg<span data-asset-size="CuePlayback-macOS-x86_64.dmg"></span></small></span>
   </a>
 </div>
 <p class="download-note" data-platform-note="windows" aria-live="polite"></p>
-<p class="download-note" data-platform-note="macos" aria-live="polite"></p>
+<p class="download-note" data-platform-note="macos-arm64" aria-live="polite"></p>
+<p class="download-note" data-platform-note="macos-x86_64" aria-live="polite"></p>
 <div class="download-meta" id="cta-download-meta">
   <span class="badge badge-version"><span class="dot" aria-hidden="true"></span><span data-release-version>Latest release</span></span>
   <span data-release-date></span>
   <span><a data-asset="CuePlayback-Windows-x64.zip" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/CuePlayback-Windows-x64.zip">Windows portable .zip</a><span data-asset-size="CuePlayback-Windows-x64.zip"></span></span>
   <span><a data-asset="SHA256SUMS-Windows.txt" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/SHA256SUMS-Windows.txt">SHA-256 (Windows)</a></span>
-  <span><a data-asset="SHA256SUMS-macOS.txt" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/SHA256SUMS-macOS.txt">SHA-256 (macOS)</a></span>
+  <span><a data-asset="SHA256SUMS-macOS-arm64.txt" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/SHA256SUMS-macOS-arm64.txt">SHA-256 (Apple Silicon)</a><code class="sha" data-asset-sha256="CuePlayback-macOS-arm64.dmg"></code></span>
+  <span><a data-asset="SHA256SUMS-macOS-x86_64.txt" data-optional href="https://github.com/610media/cueplayback/releases/latest/download/SHA256SUMS-macOS-x86_64.txt">SHA-256 (Intel)</a><code class="sha" data-asset-sha256="CuePlayback-macOS-x86_64.dmg"></code></span>
+  <span><a href="manual.html#ch1-3">Which Mac do I have?</a></span>
   <span><a href="manual.html#ch1">Install guide</a></span>
 </div>
     </div>

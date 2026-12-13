@@ -122,13 +122,84 @@ def test_every_page_has_footer_and_ownership_notice(page):
     assert 'name="viewport"' in text
 
 
+MAC_DOWNLOADS = {  # data-platform -> (DMG, checksum file, button label)
+    "macos-arm64": ("CuePlayback-macOS-arm64.dmg", "SHA256SUMS-macOS-arm64.txt", "Download for macOS (Apple Silicon)"),
+    "macos-x86_64": ("CuePlayback-macOS-x86_64.dmg", "SHA256SUMS-macOS-x86_64.txt", "Download for macOS (Intel)"),
+}
+
+
 def test_download_buttons_use_latest_release_urls():
     index = (SITE / "index.html").read_text(encoding="utf-8")
     assert f'href="{LATEST}CuePlayback.exe"' in index
-    assert f'href="{LATEST}CuePlayback-macOS.dmg"' in index
     releases = (SITE / "assets/js/releases.js").read_text(encoding="utf-8")
     assert 'var REPO = "610media/cueplayback";' in releases
     assert '"https://api.github.com/repos/" + REPO + "/releases/latest"' in releases
+
+
+def _download_groups(index: str) -> list[str]:
+    groups = re.findall(r"<div class=\"download-group\" data-download-group>(.*?)</div>", index, re.S)
+    assert len(groups) == 2  # hero and the closing call to action
+    return groups
+
+
+@pytest.mark.parametrize("platform", sorted(MAC_DOWNLOADS))
+def test_both_macs_get_a_one_click_native_download(platform):
+    """Apple Silicon and Intel each have their own button that downloads the DMG directly from
+    GitHub's latest-release URL (no release page in between), plus its checksum file."""
+    dmg, sums, label = MAC_DOWNLOADS[platform]
+    index = (SITE / "index.html").read_text(encoding="utf-8")
+    button = (f'<a class="btn btn-download" data-platform="{platform}" data-asset="{dmg}" '
+              f'href="{LATEST}{dmg}">')
+    for group in _download_groups(index):
+        assert button in group, platform
+        body = group.split(button, 1)[1].split("</a>", 1)[0]
+        assert f'<span class="lbl">{label}<small>' in body
+        assert f'<span data-asset-size="{dmg}"></span>' in body
+    assert index.count(f'<p class="download-note" data-platform-note="{platform}" aria-live="polite"></p>') == 2
+    assert index.count(f'<a data-asset="{sums}" data-optional href="{LATEST}{sums}">') == 2
+    assert index.count(f'<code class="sha" data-asset-sha256="{dmg}"></code>') == 2
+
+
+def test_no_architecture_less_mac_download_is_left():
+    """The old single DMG was Apple Silicon only; an Intel Mac reported it as unsupported."""
+    for path in _site_text_files():
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        assert "CuePlayback-macOS.dmg" not in text, path.name
+        assert "SHA256SUMS-macOS.txt" not in text, path.name
+        assert 'data-platform="macos"' not in text and 'data-platform-note="macos"' not in text, path.name
+
+
+def test_releases_script_knows_both_mac_assets():
+    js = (SITE / "assets/js/releases.js").read_text(encoding="utf-8")
+    files = js.split("var PLATFORM_FILES = {", 1)[1].split("};", 1)[0]
+    assert '"macos-arm64": "CuePlayback-macOS-arm64.dmg"' in files
+    assert '"macos-x86_64": "CuePlayback-macOS-x86_64.dmg"' in files
+    assert 'windows: "CuePlayback.exe"' in files
+    # Version, sizes and SHA-256 digests come from the GitHub Releases API...
+    assert 'el.textContent = release.tag_name' in js and "formatSize(asset.size)" in js
+    assert '[data-asset-sha256]' in js and "/^sha256:([0-9a-f]{64})$/.exec(asset.digest" in js
+    assert "digest: a.digest" in js  # kept in the session cache
+    assert 'var CACHE_KEY = "qpb-release-v2";' in js  # old cached releases lack the new assets
+    # ...and the visitor's Mac decides which button leads (both are always shown).
+    assert 'getHighEntropyValues(["architecture"])' in js
+    assert 'a === "arm" ? "arm64" : a === "x86" ? "x86_64"' in js
+    assert 'highlight("macos-" + (arch || "arm64"))' in js
+
+
+def test_requirements_list_both_kinds_of_mac():
+    docs = (SITE / "docs.html").read_text(encoding="utf-8")
+    req = docs.split('id="faq-requirements"', 1)[1].split("</details>", 1)[0]
+    manual = (SITE / "manual.html").read_text(encoding="utf-8")
+    ch1 = manual.split('id="ch1-3"', 1)[0].rsplit('id="ch1-title"', 1)[1]
+    install = manual.split('id="ch1-3"', 1)[1].split('id="ch1-4"', 1)[0]
+    for text in (req, ch1):
+        assert "Apple Silicon" in text and "M1, M2, M3, M4" in text and "Intel" in text and "x86_64" in text
+    for text in (req, install):
+        assert "CuePlayback-macOS-arm64.dmg" in text and "CuePlayback-macOS-x86_64.dmg" in text
+    assert "SHA256SUMS-macOS-arm64.txt" in install and "SHA256SUMS-macOS-x86_64.txt" in install
+    for page in PAGES:  # both builds are native now
+        assert "Rosetta" not in page.read_text(encoding="utf-8").replace("Neither needs Rosetta", "") \
+            .replace("so neither needs Rosetta", ""), page.name
 
 
 def test_no_forbidden_names_anywhere_on_the_site():

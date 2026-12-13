@@ -612,3 +612,6 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--b
 .btn-row { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin-top: 1.5em; }
 [id] { scroll-margin-top: 84px; }
 .card code, .faq-body code, .legal code { overflow-wrap: anywhere; }
+/* SHA-256 of a macOS DMG from the GitHub release (filled in by releases.js). */
+.download-meta code.sha { margin-left: .45em; font-size: .78rem; }
+.download-meta code.sha:empty { display: none; }
