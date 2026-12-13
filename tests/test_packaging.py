@@ -101,12 +101,48 @@ def test_release_workflow_shape():
     # One native build per Mac CPU, each on a runner of that architecture.
     mac = jobs["build-macos"]
     assert "runs-on: ${{ matrix.runner }}\n" in mac and "fail-fast: false" in mac
-    assert "- arch: arm64\n            runner: macos-latest\n" in mac
-    assert "- arch: x86_64\n            runner: macos-15-intel\n" in mac
+    assert "- arch: arm64\n            runner: macos-latest\n            libs: homebrew\n" in mac
+    assert "- arch: x86_64\n            runner: macos-15-intel\n            libs: conda-forge\n" in mac
     assert 'test "$(uname -m)" = "${{ matrix.arch }}"' in mac  # the runner really is that CPU
-    assert 'test "$(lipo -archs "$MPV_LIB")" = "${{ matrix.arch }}"' in mac  # native Homebrew libmpv
     assert "python -m pytest" in mac
     assert 'build_release.py --arch "${{ matrix.arch }}"' in mac
+    assert '--mpv-lib "$MPV_LIB" --ffmpeg-dir "$FFMPEG_BIN"' in mac  # whichever source installed them
+
+
+def _mac_step(mac: str, name: str) -> str:
+    return mac.split(f"- name: {name}", 1)[1].split("\n      - ", 1)[0]
+
+
+def test_macos_libraries_are_checked_for_the_runner_architecture():
+    mac = workflow_jobs((ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8"))["build-macos"]
+    step = _mac_step(mac, "libmpv and ffmpeg are ${{ matrix.arch }}")
+    assert "if:" not in step.split("run:", 1)[0]  # both sources, every architecture
+    assert 'test -f "$MPV_LIB"' in step and '"$FFMPEG_BIN/ffprobe"' in step
+    assert 'for f in "$MPV_LIB" "$FFMPEG_BIN/ffmpeg" "$FFMPEG_BIN/ffprobe"; do' in step
+    assert 'file "$real"' in step and 'test "$(lipo -archs "$real")" = "${{ matrix.arch }}"' in step
+    # It runs after either install step and before the tests and the build.
+    order = [mac.index(f"- name: {n}") for n in ("Install mpv (libmpv + ffmpeg) with Homebrew",
+                                                  "Install prebuilt mpv (libmpv + ffmpeg) from conda-forge",
+                                                  "libmpv and ffmpeg are ${{ matrix.arch }}", "Run tests",
+                                                  "Build CuePlayback.app and DMG")]
+    assert order == sorted(order)
+
+
+def test_intel_mac_uses_prebuilt_conda_forge_libraries():
+    """Homebrew has no Intel bottles any more (it compiled ffmpeg and timed out): the x86_64
+    build takes prebuilt osx-64 mpv + ffmpeg from conda-forge, and only that build does."""
+    mac = workflow_jobs((ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8"))["build-macos"]
+    conda = _mac_step(mac, "Install prebuilt mpv (libmpv + ffmpeg) from conda-forge")
+    assert "if: ${{ matrix.libs == 'conda-forge' }}" in conda and "timeout-minutes: 8" in conda
+    assert "https://micro.mamba.pm/api/micromamba/osx-64/latest" in conda
+    assert '--channel conda-forge --override-channels' in conda and '"mpv=$MPV_CONDA_VERSION" ffmpeg' in conda
+    assert 'echo "MPV_LIB=$ENV_DIR/lib/libmpv.dylib"' in conda and 'echo "FFMPEG_BIN=$ENV_DIR/bin"' in conda
+    assert 'echo "MPV_PREFIX=$ENV_DIR"' in conda and "> deps.txt" in conda
+    assert "brew " not in conda
+    assert re.search(r'MPV_CONDA_VERSION: "\d+\.\d+\.\d+"', mac)
+    brew = _mac_step(mac, "Install mpv (libmpv + ffmpeg) with Homebrew")
+    assert "if: ${{ matrix.libs == 'homebrew' }}" in brew
+    assert 'echo "MPV_LIB=$(brew --prefix mpv)/lib/libmpv.dylib"' in brew
 
 
 def test_macos_build_proves_libmpv_loads_from_the_app():
@@ -114,7 +150,8 @@ def test_macos_build_proves_libmpv_loads_from_the_app():
     step = mac.split("- name: libmpv loads from inside the app only", 1)[1].split("- uses:", 1)[0]
     assert "env -i" in step and "DYLD_PRINT_LIBRARIES=1" in step and "--smoke-test" in step
     assert "CuePlayback.app/Contents/Frameworks/assets/bin/libmpv" in step
-    assert 'grep -E "(/opt/homebrew|/usr/local)/" dyld.txt' in step and "exit 1" in step
+    assert 'grep -E "(/opt/homebrew|/usr/local|/opt/local)/" dyld.txt' in step and "exit 1" in step
+    assert 'grep -F "$MPV_PREFIX/" dyld.txt' in step  # nor from the conda-forge env / Homebrew prefix
     assert 'shasum -a 256 -c "SHA256SUMS-macOS-${{ matrix.arch }}.txt"' in step
     upload = mac.split("actions/upload-artifact", 1)[1]
     assert "name: CuePlayback-macOS-${{ matrix.arch }}\n" in upload
@@ -132,9 +169,8 @@ def test_macos_homebrew_cannot_stall_the_build():
     commands = [ln for ln in mac.splitlines() if "brew " in ln and not ln.lstrip().startswith("#")]
     assert any("brew link --overwrite" in ln for ln in commands)
     assert not any("--force" in ln for ln in commands)  # keg-only formulae stay unlinked
-    step = mac.split("- name: Install mpv", 1)[1].split("- name:", 1)[0]
+    step = _mac_step(mac, "Install mpv (libmpv + ffmpeg) with Homebrew")
     assert "timeout-minutes: 12" in step
-    assert 'test -f "$MPV_LIB"' in step and '"$FFMPEG_BIN/ffprobe"' in step
 
 
 def test_macos_outage_never_blocks_the_windows_release():
@@ -255,13 +291,15 @@ def test_homebrew_is_picked_by_architecture(monkeypatch):
     """An arm64 build never takes Intel Homebrew's libmpv from /usr/local, and vice versa."""
     seen = []
     monkeypatch.setattr(build_release, "brew_prefix", lambda formula="": None)
-    monkeypatch.setattr(Path, "is_dir", lambda self: seen.append(str(self)) or False)
+    # as_posix(): these are macOS paths, but the test also runs on Windows, where str()
+    # would give "\\opt\\homebrew\\...".
+    monkeypatch.setattr(Path, "is_dir", lambda self: seen.append(self.as_posix()) or False)
     assert build_release.homebrew_libmpv("arm64") is None and seen == ["/opt/homebrew/opt/mpv"]
     seen.clear()
     assert build_release.homebrew_libmpv("x86_64") is None and seen == ["/usr/local/opt/mpv"]
     # `brew` on PATH belonging to the other architecture's Homebrew is ignored.
     monkeypatch.setattr(build_release, "brew_prefix", lambda formula="": Path("/opt/homebrew/opt/mpv"))
-    monkeypatch.setattr(Path, "is_dir", lambda self: str(self) == "/opt/homebrew/opt/mpv")
+    monkeypatch.setattr(Path, "is_dir", lambda self: self.as_posix() == "/opt/homebrew/opt/mpv")
     assert build_release.homebrew_formula_dir("mpv", "x86_64") is None
     assert build_release.homebrew_formula_dir("mpv", "arm64") == Path("/opt/homebrew/opt/mpv")
 
