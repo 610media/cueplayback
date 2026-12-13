@@ -27,6 +27,7 @@ from typing import Any, Callable
 
 from PySide6.QtCore import QObject, Signal
 
+from cueplayback.core.audio_devices import device_names, resolve_audio_device
 from cueplayback.utils.paths import load_mpv, user_data_dir
 
 log = logging.getLogger(__name__)
@@ -242,7 +243,8 @@ class AudioCountdown(QObject):
         if self._player is None:
             return
         try:
-            self._player.command("set", "audio-device", self.settings.audio_device or "auto")
+            device = resolve_audio_device(self.settings.audio_device, device_names(self._player))
+            self._player.command("set", "audio-device", device)
             self._player.command("set", "volume", str(round(self.settings.volume * 100)))
         except Exception as exc:  # noqa: BLE001
             log.warning("Audio countdown device: %s", exc)

@@ -360,7 +360,9 @@ class FakePlayer:
         FakePlayer.created += 1
         self.commands: list[tuple] = []
         self.audio_device_list = [{"name": "auto", "description": "Autoselect"},
-                                  {"name": "wasapi/{a}", "description": "Speakers"}]
+                                  {"name": "wasapi/{a}", "description": "Speakers"},
+                                  {"name": "wasapi/{group}", "description": "Group interface"},
+                                  {"name": "wasapi/{cue}", "description": "Cue interface"}]
 
     def register_event_callback(self, fn) -> None:
         self.event_cb = fn
@@ -542,6 +544,103 @@ def test_deck_audio_routing_and_crop(engine):
 
 def test_engine_lists_audio_devices(engine):
     assert ("wasapi/{a}", "Speakers") in engine.audio_devices()
+
+
+def test_engine_device_list_is_read_afresh(engine):
+    deck = engine.pool.decks[0]
+    deck.player.audio_device_list = deck.player.audio_device_list + [{"name": "wasapi/{usb}", "description": "USB"}]
+    for other in engine.pool.decks[1:]:
+        other.player.audio_device_list = deck.player.audio_device_list
+    assert ("wasapi/{usb}", "USB") in engine.audio_devices()  # plugged in after start-up
+
+
+def test_resolve_audio_device():
+    from cueplayback.core.audio_devices import resolve_audio_device
+
+    names = {"auto", "coreaudio/BuiltIn", "coreaudio/USB"}
+    assert resolve_audio_device(None, names) == "auto"
+    assert resolve_audio_device("", names) == "auto"
+    assert resolve_audio_device("auto", names) == "auto"
+    assert resolve_audio_device("coreaudio/USB", names) == "coreaudio/USB"
+    assert resolve_audio_device("coreaudio/Unplugged", names) == "auto"
+    # List unreadable or empty: trust the saved device rather than silence routing.
+    assert resolve_audio_device("coreaudio/USB", None) == "coreaudio/USB"
+    assert resolve_audio_device("coreaudio/USB", set()) == "coreaudio/USB"
+
+
+def test_device_names_tolerates_bad_players():
+    from cueplayback.core.audio_devices import device_names
+
+    class Broken:
+        @property
+        def audio_device_list(self):
+            raise RuntimeError("mpv shutting down")
+
+    class Odd:
+        audio_device_list = None
+
+    assert device_names(Broken()) is None and device_names(Odd()) is None
+    assert device_names(FakePlayer()) >= {"auto", "wasapi/{a}"}
+
+
+def _unplug(engine, name: str) -> None:
+    for d in engine.pool.decks:
+        d.player.audio_device_list = [x for x in d.player.audio_device_list if x["name"] != name]
+
+
+def _replug(engine, name: str) -> None:
+    for d in engine.pool.decks:
+        if all(x["name"] != name for x in d.player.audio_device_list):
+            d.player.audio_device_list = d.player.audio_device_list + [{"name": name, "description": name}]
+
+
+def test_unplugged_group_device_falls_back_to_auto_and_returns(engine):
+    show = engine.test_show
+    show.group(1).audio_device = "wasapi/{group}"
+    _unplug(engine, "wasapi/{group}")
+    engine.go(media_cue("a", 1))
+    deck = next(d for d in engine.pool.decks if d.active)
+    assert deck.player.sets()["audio-device"] == "auto"  # plays on the default, not silently
+    assert show.group(1).audio_device == "wasapi/{group}"  # the saved choice is kept
+    _ready(engine)
+    # Plugged back in: the next cue routes to it again.
+    _replug(engine, "wasapi/{group}")
+    engine.go(media_cue("b", 1))
+    _ready(engine)
+    deck = engine.groups[1]._live
+    assert deck.player.sets()["audio-device"] == "wasapi/{group}"
+
+
+def test_unplugged_cue_device_live_edit_falls_back(engine):
+    engine.go(media_cue("c", 1))
+    _ready(engine)
+    deck = engine.groups[1]._live
+    cue = deck.cue
+    _unplug(engine, "wasapi/{cue}")
+    cue.audio_device = "wasapi/{cue}"
+    _ready(engine)  # live edit pushed by the tick
+    assert deck.player.sets()["audio-device"] == "auto"
+    _replug(engine, "wasapi/{cue}")
+    cue.audio_device = "wasapi/{a}"
+    _ready(engine)
+    assert deck.player.sets()["audio-device"] == "wasapi/{a}"
+
+
+def test_device_fallback_applies_in_all_groups(engine):
+    from cueplayback.core.cue_model import MAX_GROUPS
+
+    show = show_with_groups(MAX_GROUPS)
+    engine.configure(show)
+    for gid in range(1, MAX_GROUPS + 1):
+        # Odd groups name a connected interface, even groups one that is unplugged.
+        show.group(gid).audio_device = "wasapi/{a}" if gid % 2 else "wasapi/{gone}"
+        engine.go(media_cue(f"g{gid}", gid))
+    _ready(engine)
+    assert len(engine.groups) == MAX_GROUPS
+    for gid, g in engine.groups.items():
+        assert g._live is not None, gid
+        want = "wasapi/{a}" if gid % 2 else "auto"
+        assert g._live.player.sets()["audio-device"] == want, gid
 
 
 def test_frames_carry_group_config_for_the_compositor(engine):

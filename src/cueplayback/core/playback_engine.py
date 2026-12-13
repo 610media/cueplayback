@@ -28,6 +28,7 @@ from typing import Any, Callable
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
+from cueplayback.core.audio_devices import device_names, resolve_audio_device
 from cueplayback.core.cue_model import (
     Cue,
     CueState,
@@ -195,6 +196,7 @@ class Deck:
         self.lead_sent = False
         self.paused = False
         self._applied: dict[str, Any] = {}
+        self._device_req: tuple[str | None, str] | None = None  # (requested, used)
         # Written from the mpv event thread, read on the GUI thread.
         self.ready = False
         self.load_failed = False
@@ -297,6 +299,7 @@ class Deck:
         self._observed = {}  # forget the previous file's position / eof
         self._settle_until = 0.0
         self._applied = {}
+        self._device_req = None  # re-check the device on every load (it may be back)
         self.load_started = time.monotonic()
         self.stopwatch = Stopwatch()
 
@@ -346,7 +349,10 @@ class Deck:
             return
         self._set_cached("speed", f"{cue.speed:.3f}")
         self._set_cached("audio-pitch-correction", "yes" if cue.pitch_correction else "no")
-        self._set_cached("audio-device", audio_device or "auto")
+        if self._device_req is None or self._device_req[0] != audio_device:
+            # A device that is not connected would leave the cue silent: use the default.
+            self._device_req = (audio_device, resolve_audio_device(audio_device, device_names(self.player)))
+        self._set_cached("audio-device", self._device_req[1])
         if cue.cue_type.is_visual:
             self._set_cached("video-crop", crop)
             self._sync_subtitles(cue)
@@ -1422,9 +1428,10 @@ class PlaybackEngine(QObject):
         return any(g.current_cue is not None and g.current_cue.id == cue_id for g in self.groups.values())
 
     def audio_devices(self) -> list[tuple[str, str]]:
-        """(mpv device name, description) of the system's audio outputs."""
-        if getattr(self, "_audio_devices", None):
-            return self._audio_devices
+        """(mpv device name, description) of the system's audio outputs.
+
+        Read afresh each time, so a device plugged in after start-up is offered.
+        """
         devices: list[tuple[str, str]] = []
         for deck in list(self.pool.decks):
             try:
@@ -1433,7 +1440,6 @@ class PlaybackEngine(QObject):
                 continue
             devices = [(d.get("name", ""), d.get("description") or d.get("name", "")) for d in raw if d.get("name")]
             break
-        self._audio_devices = devices
         return devices
 
     def group_of_cue(self, cue_id: str) -> int | None:

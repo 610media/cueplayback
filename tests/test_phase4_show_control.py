@@ -737,6 +737,13 @@ def test_audio_countdown_uses_its_own_player_on_the_comms_device(app, tmp_path):
     assert cd.active and len(players) == 1
     p = players[0]
     assert ("set", "audio-device", "wasapi/{com}") in p.commands and ("set", "volume", "50") in p.commands
+    # The comms interface unplugged: announcements fall back to the default output.
+    p.audio_device_list = [{"name": "auto", "description": "Autoselect"}]
+    cd.apply(CountdownSettings(True, "tone", "wasapi/{com}", 0.6, (5, 1)))
+    assert p.commands[-2:] == [("set", "audio-device", "auto"), ("set", "volume", "60")]
+    p.audio_device_list.append({"name": "wasapi/{com}", "description": "Comms"})
+    cd.apply(CountdownSettings(True, "tone", "wasapi/{com}", 0.5, (5, 1)))
+    assert ("set", "audio-device", "wasapi/{com}") == p.commands[-2]
     heard = []
     cd.announced.connect(heard.append)
     for r in (6.0, 5.5, 4.9, 1.2, 0.9):  # 4.9 -> 1.2 is a seek (silent); 1.2 -> 0.9 crosses "1"
