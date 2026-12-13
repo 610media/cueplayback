@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-15]  # macos-15: arm64, a shorter queue than macos-latest
         python: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:

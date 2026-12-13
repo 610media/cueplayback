@@ -1,7 +1,10 @@
 name: Build & Release
 
 # Push a version tag (git tag v1.0.0 && git push origin v1.0.0) to build every
-# installer and publish a GitHub Release. "Run workflow" builds without releasing.
+# installer and publish a GitHub Release. "Run workflow" with a tag (e.g. v1.0.2) rebuilds
+# that existing tag's code with this workflow and adds to / replaces the files of its
+# release, so a failed platform can be shipped without bumping the version; with the tag
+# left empty it builds the selected branch without releasing.
 # The Windows downloads are published as soon as build-windows passes; each macOS DMG
 # (native arm64 for Apple Silicon, native x86_64 for Intel) is added to the same
 # release when its own build passes, even on a later re-run.
@@ -9,12 +12,19 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing version tag to build and release (e.g. v1.0.2); empty: build only"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-release-${{ github.ref }}
+  # A manual run for a tag queues behind (never cancels) a run of the same tag.
+  group: build-release-${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
   cancel-in-progress: false
 
 env:
@@ -22,13 +32,51 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
+  tag:
+    # Which release this run builds: the pushed tag, or the `tag` input of a manual run
+    # (empty: build only, nothing is released). Every build checks out that tag, so a
+    # manual run rebuilds exactly the tagged code, using this (newer) workflow.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      ref: ${{ steps.tag.outputs.ref }}
+    steps:
+      - id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          TAG=""
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "Build only: $GITHUB_REF_NAME at $GITHUB_SHA, no release"
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$TAG' is not a version tag like v1.0.2"; exit 1
+          fi
+          if ! git ls-remote --exit-code --tags "$REPO_URL" "refs/tags/$TAG" >/dev/null; then
+            echo "::error::tag $TAG does not exist; push it first (git tag $TAG && git push origin $TAG)"; exit 1
+          fi
+          echo "Release $TAG"
+          { echo "tag=$TAG"; echo "ref=refs/tags/$TAG"; } >> "$GITHUB_OUTPUT"
+
   build-windows:
+    needs: [tag]
     runs-on: windows-latest
     timeout-minutes: 60
     env:
       QT_OPENGL: software  # the runner has no GPU: Qt's bundled software OpenGL for the smoke test
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.tag.outputs.ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -55,8 +103,10 @@ jobs:
 
       - name: Build CuePlayback.exe
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.tag.outputs.tag }}
         run: |
-          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { @('--tag', $env:GITHUB_REF_NAME) } else { @() }
+          $tag = if ($env:RELEASE_TAG) { @('--tag', $env:RELEASE_TAG) } else { @() }
           python scripts/build_release.py --ffmpeg-dir "${{ steps.deps.outputs.ffmpeg_dir }}" @tag
           Copy-Item build/deps.txt dist/CuePlayback-Windows-x64-deps.txt
 
@@ -73,20 +123,23 @@ jobs:
   build-macos:
     # Two native builds, one per CPU, each on a runner of that architecture so PyInstaller
     # bundles a native Python and native libmpv / ffmpeg:
-    #   arm64  (Apple Silicon: M1, M2, M3, M4 and later) on macos-latest,    libs from Homebrew
+    #   arm64  (Apple Silicon: M1, M2, M3, M4 and later) on macos-15,       libs from Homebrew
     #   x86_64 (Intel Macs)                              on macos-15-intel, libs from conda-forge
     # Homebrew no longer builds Intel bottles (Tier 3 since September 2026), so on the Intel
     # runner `brew install mpv` compiles ffmpeg from source and runs out of time. conda-forge
     # still publishes prebuilt osx-64 mpv and ffmpeg, which install in a minute or two.
     # fail-fast is off and each architecture publishes on its own (release-macos below),
     # so a congested or failing pool never holds back the other DMG or the Windows release.
+    # arm64 is pinned to macos-15 rather than macos-latest (macOS 26), whose pool has been
+    # too congested to pick jobs up; Homebrew has arm64_sequoia bottles for mpv and ffmpeg.
     name: build-macos (${{ matrix.arch }})
+    needs: [tag]
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: arm64
-            runner: macos-latest
+            runner: macos-15
             libs: homebrew
           - arch: x86_64
             runner: macos-15-intel
@@ -103,10 +156,10 @@ jobs:
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
       HOMEBREW_NO_ANALYTICS: "1"
       HOMEBREW_NO_ENV_HINTS: "1"
-      # conda-forge build for the Intel app; bump together with Homebrew's mpv.
-      MPV_CONDA_VERSION: "0.42.0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.tag.outputs.ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -146,23 +199,43 @@ jobs:
       # Prebuilt osx-64 packages: no compiling. micromamba is a single static binary,
       # downloaded straight from its GitHub releases; the environment lives in $RUNNER_TEMP
       # and is never activated, so only libmpv, ffmpeg, ffprobe and the dylibs they load
-      # are taken from it. Versions for deps.txt come from conda-meta/*.json, conda's own
-      # per-package records (the `micromamba list --json` layout changes between releases).
+      # are taken from it. The solver picks the newest mpv built for osx-64 (no version
+      # pin) and deps.txt records what it chose, from conda's own per-package records
+      # (conda-meta/*.json). Its full output goes to the log, failures included; if
+      # micromamba itself fails, the runner image's Miniconda ($CONDA) is tried instead.
       - name: Install prebuilt mpv (libmpv + ffmpeg) from conda-forge
         if: ${{ matrix.libs == 'conda-forge' }}
-        timeout-minutes: 8
+        timeout-minutes: 10
+        env:
+          MAMBA_ROOT_PREFIX: ${{ runner.temp }}/mamba-root
         run: |
+          ENV_DIR="$RUNNER_TEMP/mpv-env"
           MM="$RUNNER_TEMP/micromamba"
           curl -fsSL --retry 3 https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64 -o "$MM"
           chmod +x "$MM"
-          "$MM" --version
-          ENV_DIR="$RUNNER_TEMP/mpv-env"
-          "$MM" create --yes --quiet --root-prefix "$RUNNER_TEMP/mamba-root" --prefix "$ENV_DIR" \
-            --channel conda-forge --override-channels --platform osx-64 \
-            "mpv=$MPV_CONDA_VERSION" ffmpeg </dev/null
+          echo "micromamba $("$MM" --version)"
+          echo "::group::micromamba create mpv ffmpeg (conda-forge, osx-64)"
+          status=0
+          "$MM" create -y -v -p "$ENV_DIR" --platform osx-64 -c conda-forge --override-channels mpv ffmpeg </dev/null 2>&1 || status=$?
+          echo "::endgroup::"
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::micromamba create failed with exit code $status (full output in the group above)"
+            if [ -z "${CONDA:-}" ] || [ ! -x "$CONDA/bin/conda" ]; then
+              echo "::error::micromamba failed and this runner image has no Miniconda to fall back on"
+              exit 1
+            fi
+            rm -rf "$ENV_DIR"
+            echo "::group::conda create mpv ffmpeg (conda-forge, runner's Miniconda at $CONDA)"
+            "$CONDA/bin/conda" create -y -p "$ENV_DIR" -c conda-forge --override-channels mpv ffmpeg </dev/null 2>&1
+            echo "::endgroup::"
+          fi
+          # libmpv.dylib is the unversioned link to libmpv.2.dylib; take either.
+          MPV_LIB="$ENV_DIR/lib/libmpv.dylib"
+          [ -e "$MPV_LIB" ] || MPV_LIB="$ENV_DIR/lib/libmpv.2.dylib"
+          ls -l "$ENV_DIR"/lib/libmpv* "$ENV_DIR/bin/ffmpeg" "$ENV_DIR/bin/ffprobe"
           {
             echo "MPV_PREFIX=$ENV_DIR"
-            echo "MPV_LIB=$ENV_DIR/lib/libmpv.dylib"
+            echo "MPV_LIB=$MPV_LIB"
             echo "FFMPEG_BIN=$ENV_DIR/bin"
           } >> "$GITHUB_ENV"
           python - "$ENV_DIR/conda-meta" > deps.txt <<'PY'
@@ -175,6 +248,7 @@ jobs:
               rec = pkgs[name]
               print(f"{label:7} conda-forge {name} {rec['version']} ({rec['build']})")
           PY
+          cat deps.txt
 
       # Whatever the source, libmpv, ffmpeg and ffprobe must be real files of exactly this
       # runner's architecture before the build starts.
@@ -202,9 +276,11 @@ jobs:
       # exactly ${{ matrix.arch }} (lipo -archs), verifies the signature, smoke-tests the app
       # (libmpv must load from inside it) and writes the DMG and its SHA256SUMS file.
       - name: Build CuePlayback.app and DMG (${{ matrix.arch }})
+        env:
+          RELEASE_TAG: ${{ needs.tag.outputs.tag }}
         run: |
           TAG_ARGS=()
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then TAG_ARGS=(--tag "$GITHUB_REF_NAME"); fi
+          if [ -n "$RELEASE_TAG" ]; then TAG_ARGS=(--tag "$RELEASE_TAG"); fi
           python scripts/build_release.py --arch "${{ matrix.arch }}" \
             --mpv-lib "$MPV_LIB" --ffmpeg-dir "$FFMPEG_BIN" "${TAG_ARGS[@]}"
           cp deps.txt "dist/CuePlayback-macOS-${{ matrix.arch }}-deps.txt"
@@ -246,8 +322,8 @@ jobs:
   # Each platform and architecture publishes its own checksum and bundled-components
   # files, so no job overwrites another's.
   release:
-    if: ${{ !cancelled() && needs.build-windows.result == 'success' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
-    needs: [build-windows]
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && startsWith(needs.tag.outputs.tag, 'v') }}
+    needs: [tag, build-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -267,8 +343,8 @@ jobs:
       - name: Publish GitHub Release (Windows)
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: CuePlayback ${{ github.ref_name }}
+          tag_name: ${{ needs.tag.outputs.tag }}
+          name: CuePlayback ${{ needs.tag.outputs.tag }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           overwrite_files: true
@@ -285,7 +361,7 @@ jobs:
     # DMG still ships when the Intel build failed, and vice versa.
     name: release-macos (${{ matrix.arch }})
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.build-macos.result != 'skipped' }}
-    needs: [build-macos, release]
+    needs: [tag, build-macos, release]
     strategy:
       fail-fast: false
       matrix:
@@ -317,7 +393,7 @@ jobs:
         if: ${{ steps.download.outcome == 'success' }}
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
         with:
-          tag_name: ${{ github.ref_name }}  # existing release: only adds/replaces these files
+          tag_name: ${{ needs.tag.outputs.tag }}  # existing release: only adds/replaces these files
           fail_on_unmatched_files: true
           overwrite_files: true
           files: |

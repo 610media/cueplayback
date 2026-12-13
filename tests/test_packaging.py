@@ -96,12 +96,14 @@ def test_release_workflow_shape():
     assert "secrets." in wf and wf.count("secrets.") == wf.count("secrets.GITHUB_TOKEN")  # no other secrets
 
     jobs = workflow_jobs(wf)
-    assert set(jobs) == {"build-windows", "build-macos", "release", "release-macos"}
+    assert set(jobs) == {"tag", "build-windows", "build-macos", "release", "release-macos"}
     assert "runs-on: windows-latest" in jobs["build-windows"]
+    code = "\n".join(ln.split("#", 1)[0] for ln in wf.splitlines())
+    assert "macos-latest" not in code  # its pool timed out queued jobs: arm64 is pinned
     # One native build per Mac CPU, each on a runner of that architecture.
     mac = jobs["build-macos"]
     assert "runs-on: ${{ matrix.runner }}\n" in mac and "fail-fast: false" in mac
-    assert "- arch: arm64\n            runner: macos-latest\n            libs: homebrew\n" in mac
+    assert "- arch: arm64\n            runner: macos-15\n            libs: homebrew\n" in mac
     assert "- arch: x86_64\n            runner: macos-15-intel\n            libs: conda-forge\n" in mac
     assert 'test "$(uname -m)" = "${{ matrix.arch }}"' in mac  # the runner really is that CPU
     assert "python -m pytest" in mac
@@ -133,19 +135,24 @@ def test_intel_mac_uses_prebuilt_conda_forge_libraries():
     build takes prebuilt osx-64 mpv + ffmpeg from conda-forge, and only that build does."""
     mac = workflow_jobs((ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8"))["build-macos"]
     conda = _mac_step(mac, "Install prebuilt mpv (libmpv + ffmpeg) from conda-forge")
-    assert "if: ${{ matrix.libs == 'conda-forge' }}" in conda and "timeout-minutes: 8" in conda
+    assert "if: ${{ matrix.libs == 'conda-forge' }}" in conda and "timeout-minutes: 10" in conda
     # The static binary straight from GitHub releases: no API lookup, no archive to unpack.
     url = "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64"
     assert f'curl -fsSL --retry 3 {url} -o "$MM"' in conda and 'chmod +x "$MM"' in conda
     assert "micro.mamba.pm" not in conda and "tar " not in conda
-    assert "--channel conda-forge --override-channels --platform osx-64" in conda
-    assert '"mpv=$MPV_CONDA_VERSION" ffmpeg' in conda
+    # Newest osx-64 build of mpv (no version pin), conda-forge only, all output in the log.
+    assert ('"$MM" create -y -v -p "$ENV_DIR" --platform osx-64 -c conda-forge --override-channels '
+            'mpv ffmpeg </dev/null 2>&1 || status=$?') in conda
+    assert "--quiet" not in conda and "MPV_CONDA_VERSION" not in mac and "mpv=" not in conda
+    # If micromamba fails, the runner image's Miniconda, still conda-forge only.
+    assert '"$CONDA/bin/conda" create -y -p "$ENV_DIR" -c conda-forge --override-channels mpv ffmpeg' in conda
+    assert "::error::micromamba failed" in conda and "exit 1" in conda
     # deps.txt from conda's per-package records, not `micromamba list --json`.
     assert 'python - "$ENV_DIR/conda-meta" > deps.txt' in conda and "list --json" not in conda
-    assert 'echo "MPV_LIB=$ENV_DIR/lib/libmpv.dylib"' in conda and 'echo "FFMPEG_BIN=$ENV_DIR/bin"' in conda
+    assert 'MPV_LIB="$ENV_DIR/lib/libmpv.dylib"' in conda and '[ -e "$MPV_LIB" ] || MPV_LIB="$ENV_DIR/lib/libmpv.2.dylib"' in conda
+    assert 'echo "MPV_LIB=$MPV_LIB"' in conda and 'echo "FFMPEG_BIN=$ENV_DIR/bin"' in conda
     assert 'echo "MPV_PREFIX=$ENV_DIR"' in conda and "> deps.txt" in conda
     assert "brew " not in conda
-    assert re.search(r'MPV_CONDA_VERSION: "\d+\.\d+\.\d+"', mac)
     brew = _mac_step(mac, "Install mpv (libmpv + ffmpeg) with Homebrew")
     assert "if: ${{ matrix.libs == 'homebrew' }}" in brew
     assert 'echo "MPV_LIB=$(brew --prefix mpv)/lib/libmpv.dylib"' in brew
@@ -184,12 +191,12 @@ def test_macos_outage_never_blocks_the_windows_release():
     win, mac = jobs["release"], jobs["release-macos"]
 
     # The Windows release waits only for the Windows build...
-    assert "needs: [build-windows]\n" in win and "build-macos" not in win
+    assert "needs: [tag, build-windows]\n" in win and "build-macos" not in win
     assert "!cancelled()" in win and "needs.build-windows.result == 'success'" in win
-    assert "github.ref_type == 'tag'" in win and "startsWith(github.ref_name, 'v')" in win
+    assert "startsWith(needs.tag.outputs.tag, 'v')" in win
     # ...and the DMG is added to that same release only when the macOS build succeeds
     # (a re-run of build-macos re-runs this dependent job too).
-    assert "needs: [build-macos, release]" in mac and "needs.release.result == 'success'" in mac
+    assert "needs: [tag, build-macos, release]" in mac and "needs.release.result == 'success'" in mac
     # One leg per architecture; a leg publishes only if its own build produced an artifact, so a
     # failed Intel build never holds back the Apple Silicon DMG (or the other way round).
     assert "arch: [arm64, x86_64]" in mac and "fail-fast: false" in mac
@@ -203,12 +210,46 @@ def test_macos_outage_never_blocks_the_windows_release():
         assert "contents: write" in body
         # Third-party action with write access: pinned to a full commit, updating in place.
         assert re.search(r"uses: softprops/action-gh-release@[0-9a-f]{40}  # v2\.", body)
-        assert "tag_name: ${{ github.ref_name }}" in body and "overwrite_files: true" in body
+        assert "tag_name: ${{ needs.tag.outputs.tag }}" in body and "overwrite_files: true" in body
         assert "fail_on_unmatched_files: true" in body
         for f in files:
             assert f"artifacts/{f}" in body, f
     assert "CuePlayback-macOS" not in win and "CuePlayback.exe" not in mac
     assert "CuePlayback-macOS.dmg" not in mac  # no architecture-less DMG any more
+
+
+def test_release_can_be_rerun_for_an_existing_tag():
+    """"Run workflow" with a tag rebuilds that tag's code and updates its release, so a
+    platform that failed can ship without a new version number."""
+    wf = (ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8")
+    head = wf.split("\njobs:\n", 1)[0]
+    assert "workflow_dispatch:\n    inputs:\n      tag:\n" in head
+    assert "required: false" in head and "type: string" in head
+    # A manual run for a tag shares the tag's queue (never cancelling it).
+    assert "group: build-release-${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}" in head
+    assert "cancel-in-progress: false" in head
+    jobs = workflow_jobs(wf)
+    tag = jobs["tag"]
+    assert "INPUT_TAG: ${{ inputs.tag }}" in tag  # via env, never spliced into the script
+    assert '"$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]' in tag
+    assert '"$GITHUB_REF_TYPE" = "tag" ]; then\n            TAG="$GITHUB_REF_NAME"' in tag
+    assert 'git ls-remote --exit-code --tags "$REPO_URL" "refs/tags/$TAG"' in tag  # it must exist
+    assert "^v[0-9]+" in tag and 'echo "ref=refs/tags/$TAG"' in tag
+    for name in ("build-windows", "build-macos"):
+        body = jobs[name]
+        assert "needs: [tag]" in body, name
+        assert "uses: actions/checkout@v4\n        with:\n          ref: ${{ needs.tag.outputs.ref }}\n" in body, name
+        assert "RELEASE_TAG: ${{ needs.tag.outputs.tag }}" in body, name
+        assert "GITHUB_REF_TYPE" not in body and "GITHUB_REF_NAME" not in body, name
+    assert "if ($env:RELEASE_TAG) { @('--tag', $env:RELEASE_TAG) }" in jobs["build-windows"]
+    assert 'if [ -n "$RELEASE_TAG" ]; then TAG_ARGS=(--tag "$RELEASE_TAG"); fi' in jobs["build-macos"]
+    assert "github.ref_name" not in jobs["release"] + jobs["release-macos"]
+
+
+def test_tests_workflow_avoids_the_macos_latest_queue():
+    wf = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    code = "\n".join(ln.split("#", 1)[0] for ln in wf.splitlines())
+    assert "os: [windows-latest, macos-15]" in code and "macos-latest" not in code
 
 
 # --------------------------------------------------------------------------- #
