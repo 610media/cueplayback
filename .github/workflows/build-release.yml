@@ -71,10 +71,13 @@ jobs:
           compression-level: 0  # already compressed
 
   build-macos:
-    # Two native builds, one per CPU, each on a runner of that architecture so Homebrew
-    # installs native libmpv / ffmpeg and PyInstaller bundles a native Python:
-    #   arm64  (Apple Silicon: M1, M2, M3, M4 and later) on macos-latest
-    #   x86_64 (Intel Macs)                              on macos-15-intel
+    # Two native builds, one per CPU, each on a runner of that architecture so PyInstaller
+    # bundles a native Python and native libmpv / ffmpeg:
+    #   arm64  (Apple Silicon: M1, M2, M3, M4 and later) on macos-latest,    libs from Homebrew
+    #   x86_64 (Intel Macs)                              on macos-15-intel, libs from conda-forge
+    # Homebrew no longer builds Intel bottles (Tier 3 since September 2026), so on the Intel
+    # runner `brew install mpv` compiles ffmpeg from source and runs out of time. conda-forge
+    # still publishes prebuilt osx-64 mpv and ffmpeg, which install in a minute or two.
     # fail-fast is off and each architecture publishes on its own (release-macos below),
     # so a congested or failing pool never holds back the other DMG or the Windows release.
     name: build-macos (${{ matrix.arch }})
@@ -84,8 +87,10 @@ jobs:
         include:
           - arch: arm64
             runner: macos-latest
+            libs: homebrew
           - arch: x86_64
             runner: macos-15-intel
+            libs: conda-forge
     runs-on: ${{ matrix.runner }}
     # A normal run takes well under this; anything stalled fails fast instead of
     # burning the hosted runner for an hour.
@@ -98,6 +103,8 @@ jobs:
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
       HOMEBREW_NO_ANALYTICS: "1"
       HOMEBREW_NO_ENV_HINTS: "1"
+      # conda-forge build for the Intel app; bump together with Homebrew's mpv.
+      MPV_CONDA_VERSION: "0.42.0"
     steps:
       - uses: actions/checkout@v4
 
@@ -107,20 +114,21 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
 
-      # mpv's dependencies include a Homebrew Python (via vapoursynth), and linking it
-      # collides with the python3/pip3 files the runner image already has in
-      # /usr/local/bin ("The `brew link` step did not complete successfully").
-      # --overwrite replaces those links; if linking still fails, relink every keg in
-      # mpv's tree with --overwrite (no --force: keg-only formulae stay unlinked, as
-      # Homebrew intends). The build only uses the opt prefixes ($(brew --prefix mpv) /
-      # ffmpeg), so the file checks at the end decide whether this step passes.
       - name: Runner architecture is ${{ matrix.arch }}
         run: |
           echo "runner: $(uname -m), python: $(python -c 'import platform; print(platform.machine())')"
           test "$(uname -m)" = "${{ matrix.arch }}"
           test "$(python -c 'import platform; print(platform.machine())')" = "${{ matrix.arch }}"
 
+      # mpv's dependencies include a Homebrew Python (via vapoursynth), and linking it
+      # collides with the python3/pip3 files the runner image already has in
+      # /usr/local/bin ("The `brew link` step did not complete successfully").
+      # --overwrite replaces those links; if linking still fails, relink every keg in
+      # mpv's tree with --overwrite (no --force: keg-only formulae stay unlinked, as
+      # Homebrew intends). The build only uses the opt prefixes ($(brew --prefix mpv) /
+      # ffmpeg), so the file checks in the next step decide whether the install worked.
       - name: Install mpv (libmpv + ffmpeg) with Homebrew
+        if: ${{ matrix.libs == 'homebrew' }}
         timeout-minutes: 12
         run: |
           if ! brew install --overwrite mpv </dev/null; then
@@ -128,12 +136,50 @@ jobs:
             brew link --overwrite $(brew deps --installed mpv) mpv </dev/null \
               || echo "::warning::some kegs still could not be linked (not needed for the build)"
           fi
-          MPV_LIB="$(brew --prefix mpv)/lib/libmpv.dylib"
-          FFMPEG_BIN="$(brew --prefix ffmpeg)/bin"
-          test -f "$MPV_LIB" && test -x "$FFMPEG_BIN/ffmpeg" && test -x "$FFMPEG_BIN/ffprobe"
-          echo "libmpv: $(readlink -f "$MPV_LIB") ($(lipo -archs "$MPV_LIB"))"
-          test "$(lipo -archs "$MPV_LIB")" = "${{ matrix.arch }}"  # native Homebrew for this runner
+          {
+            echo "MPV_PREFIX=$(brew --prefix)"
+            echo "MPV_LIB=$(brew --prefix mpv)/lib/libmpv.dylib"
+            echo "FFMPEG_BIN=$(brew --prefix ffmpeg)/bin"
+          } >> "$GITHUB_ENV"
           { echo "libmpv  Homebrew mpv $(brew list --versions mpv)"; echo "ffmpeg  Homebrew $(brew list --versions ffmpeg)"; } > deps.txt
+
+      # Prebuilt osx-64 packages: no compiling. micromamba is a single static binary from
+      # the conda project; the environment lives in $RUNNER_TEMP and is never activated, so
+      # only libmpv, ffmpeg, ffprobe and the dylibs they load are taken from it.
+      - name: Install prebuilt mpv (libmpv + ffmpeg) from conda-forge
+        if: ${{ matrix.libs == 'conda-forge' }}
+        timeout-minutes: 8
+        run: |
+          curl -fsSL --retry 3 https://micro.mamba.pm/api/micromamba/osx-64/latest | tar -xj -C "$RUNNER_TEMP" bin/micromamba
+          MM="$RUNNER_TEMP/bin/micromamba"
+          ENV_DIR="$RUNNER_TEMP/mpv-env"
+          "$MM" create --yes --quiet --prefix "$ENV_DIR" --channel conda-forge --override-channels \
+            "mpv=$MPV_CONDA_VERSION" ffmpeg </dev/null
+          {
+            echo "MPV_PREFIX=$ENV_DIR"
+            echo "MPV_LIB=$ENV_DIR/lib/libmpv.dylib"
+            echo "FFMPEG_BIN=$ENV_DIR/bin"
+          } >> "$GITHUB_ENV"
+          "$MM" list --prefix "$ENV_DIR" --json > "$RUNNER_TEMP/mpv-env.json"
+          python - "$RUNNER_TEMP/mpv-env.json" > deps.txt <<'PY'
+          import json, sys
+          pkgs = {p["name"]: p for p in json.load(open(sys.argv[1]))}
+          for label, name in (("libmpv", "mpv"), ("ffmpeg", "ffmpeg")):
+              p = pkgs[name]
+              print(f"{label:7} conda-forge {name} {p['version']} ({p['build_string']})")
+          PY
+
+      # Whatever the source, libmpv, ffmpeg and ffprobe must be real files of exactly this
+      # runner's architecture before the build starts.
+      - name: libmpv and ffmpeg are ${{ matrix.arch }}
+        run: |
+          cat deps.txt
+          test -f "$MPV_LIB" && test -x "$FFMPEG_BIN/ffmpeg" && test -x "$FFMPEG_BIN/ffprobe"
+          for f in "$MPV_LIB" "$FFMPEG_BIN/ffmpeg" "$FFMPEG_BIN/ffprobe"; do
+            real="$(readlink -f "$f")"
+            file "$real"
+            test "$(lipo -archs "$real")" = "${{ matrix.arch }}"
+          done
 
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
@@ -143,20 +189,22 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest -q -p no:warnings
 
-      # PyInstaller copies libmpv and every Homebrew dylib it needs into the .app and
-      # rewrites their load paths; build_release.py then fails if any Mach-O in the bundle
-      # still points at Homebrew (/usr/local on Intel, /opt/homebrew on arm64) or is not
+      # PyInstaller copies libmpv and every dylib it needs into the .app and rewrites their
+      # load paths; build_release.py then fails if any Mach-O in the bundle references a
+      # library outside the app other than macOS's own (/System, /usr/lib), or is not
       # exactly ${{ matrix.arch }} (lipo -archs), verifies the signature, smoke-tests the app
       # (libmpv must load from inside it) and writes the DMG and its SHA256SUMS file.
       - name: Build CuePlayback.app and DMG (${{ matrix.arch }})
         run: |
           TAG_ARGS=()
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then TAG_ARGS=(--tag "$GITHUB_REF_NAME"); fi
-          python scripts/build_release.py --arch "${{ matrix.arch }}" "${TAG_ARGS[@]}"
+          python scripts/build_release.py --arch "${{ matrix.arch }}" \
+            --mpv-lib "$MPV_LIB" --ffmpeg-dir "$FFMPEG_BIN" "${TAG_ARGS[@]}"
           cp deps.txt "dist/CuePlayback-macOS-${{ matrix.arch }}-deps.txt"
 
-      # Independent of the build's own checks: launch the packaged app with no Homebrew on
-      # its library path, record every image dyld loads, and fail on anything from Homebrew.
+      # Independent of the build's own checks: launch the packaged app with nothing else on
+      # its library path, record every image dyld loads, and fail on anything from Homebrew,
+      # MacPorts or the conda-forge environment the libraries came from.
       - name: libmpv loads from inside the app only
         run: |
           REPORT="$RUNNER_TEMP/smoke.txt"
@@ -167,8 +215,8 @@ jobs:
           cat "$REPORT"
           grep -q "libmpv available: True (.*CuePlayback.app/Contents/Frameworks/" "$REPORT"
           grep -q "CuePlayback.app/Contents/Frameworks/assets/bin/libmpv" dyld.txt
-          if grep -E "(/opt/homebrew|/usr/local)/" dyld.txt; then
-            echo "::error::the app loaded libraries from Homebrew"; exit 1
+          if grep -E "(/opt/homebrew|/usr/local|/opt/local)/" dyld.txt || grep -F "$MPV_PREFIX/" dyld.txt; then
+            echo "::error::the app loaded libraries from outside the bundle"; exit 1
           fi
           cd "$GITHUB_WORKSPACE/dist"
           shasum -a 256 -c "SHA256SUMS-macOS-${{ matrix.arch }}.txt"

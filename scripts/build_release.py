@@ -258,9 +258,14 @@ def zip_folder(folder: Path, target: Path) -> None:
     log(f"wrote {target.relative_to(ROOT)} ({target.stat().st_size / 1e6:.1f} MB)")
 
 
+# The only absolute library paths a self-contained app may reference: macOS itself.
+MAC_SYSTEM_LIB_DIRS = ("/System/", "/usr/lib/")
+
+
 def check_mac_bundle(app: Path) -> None:
     """The bundle must carry libmpv under both names, in Frameworks/assets/bin and Frameworks,
-    and every Mach-O in it must reference only system libraries or files inside the bundle."""
+    and every Mach-O in it must reference only macOS's own libraries (/System, /usr/lib) or files
+    inside the bundle: nothing from Homebrew, MacPorts or the conda-forge environment used for x86_64."""
     frameworks = app / "Contents" / "Frameworks"
     missing = [str(d / n) for d in (frameworks / "assets" / "bin", frameworks) for n in MAC_LIBMPV_NAMES
                if not (d / n).is_file()]
@@ -278,8 +283,8 @@ def check_mac_bundle(app: Path) -> None:
         out = subprocess.run(["otool", "-L", str(f)], capture_output=True, text=True).stdout
         for line in out.splitlines()[1:]:
             ref = line.strip().split(" (")[0]
-            if ref.startswith(("/opt/homebrew", "/usr/local", "/opt/local")):
-                bad.append(f"{f.relative_to(app)} -> {ref}")
+            if ref.startswith("/") and not ref.startswith(MAC_SYSTEM_LIB_DIRS):
+                bad.append(f"{f.relative_to(app)} -> {ref}")  # Homebrew, MacPorts, a conda env, …
             elif ref.startswith("@rpath/") and Path(ref).name not in bundled:
                 bad.append(f"{f.relative_to(app)} -> {ref} (not in the bundle)")
     if bad:
@@ -328,7 +333,7 @@ def write_checksums(files: list[Path], target: Path) -> None:
             for chunk in iter(lambda: fh.read(1 << 20), b""):
                 digest.update(chunk)
         lines.append(f"{digest.hexdigest()}  {f.name}\n")
-    target.write_text("".join(lines), encoding="utf-8")
+    target.write_text("".join(lines), encoding="utf-8", newline="\n")  # sha256sum format on any OS
     log(f"wrote {target.relative_to(ROOT) if target.is_relative_to(ROOT) else target}")
 
 
