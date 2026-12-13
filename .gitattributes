@@ -4,3 +4,6 @@ assets/icons/** -text
 *.ai binary
 *.icns binary
 *.ico binary
+
+# Shell scripts run on macOS runners and are checked for LF endings: keep them LF on Windows too.
+*.sh text eol=lf
