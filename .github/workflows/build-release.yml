@@ -126,8 +126,9 @@ jobs:
     # arm64 and Intel jobs (plus tests.yml's) left jobs queued until GitHub cancelled them
     # ("The job was not acquired by Runner"), and the macos-15-intel pool was the worst.
     #   arm64:  setup-python's arm64 Python + Homebrew mpv / ffmpeg (arm64_sequoia bottles).
-    #   x86_64: an osx-64 conda-forge environment (Python, mpv, ffmpeg) run under Rosetta 2
-    #           with `arch -x86_64`; PyInstaller bundles that x86_64 interpreter and libraries.
+    #   x86_64: osx-64 conda-forge Python and libraries (ffmpeg, libplacebo, ...) run under
+    #           Rosetta 2 with `arch -x86_64`, and libmpv built from mpv's source against
+    #           them; PyInstaller bundles that x86_64 interpreter and libraries.
     # Homebrew has no Intel bottles any more, so conda-forge is the prebuilt x86_64 source.
     # Each architecture is built, checked and uploaded on its own, and a failure in the
     # arm64 libraries or build does not stop the x86_64 one (only failing tests do).
@@ -144,6 +145,11 @@ jobs:
       HOMEBREW_NO_ANALYTICS: "1"
       HOMEBREW_NO_ENV_HINTS: "1"
       X86_PYTHON_VERSION: "3.11"
+      # The Intel libmpv is built from this mpv release (bump with Homebrew's mpv, and
+      # update the SHA-256 of github.com/mpv-player/mpv/archive/refs/tags/v<version>.tar.gz).
+      MPV_SOURCE_VERSION: "0.42.0"
+      MPV_SOURCE_SHA256: "bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd"
+      X86_MPV_DEPS: "ffmpeg libplacebo libass lcms2 libarchive zlib libjpeg-turbo expat libiconv libvulkan-headers libvulkan-loader"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -258,54 +264,77 @@ jobs:
       # Runs even if the arm64 libraries or build failed, but not after failing tests.
       # Each x86_64 step needs the one before it to have succeeded.
       #
-      # Prebuilt osx-64 packages, no compiling: micromamba (a single static binary from
-      # its GitHub releases) creates an osx-64 environment with Python, mpv and ffmpeg from
-      # conda-forge only. The environment lives in $RUNNER_TEMP and is never activated;
-      # its python is always run as `arch -x86_64`. Full solver output stays in the log.
-      - name: "x86_64: install Python, mpv and ffmpeg (osx-64) from conda-forge"
+      # Prebuilt osx-64 packages from conda-forge only, installed by micromamba (a single
+      # static binary from its GitHub releases) into two environments under $RUNNER_TEMP,
+      # never activated and always run as `arch -x86_64`:
+      #   tools: Python (bundled into the app), meson, ninja, pkg-config
+      #   deps:  ffmpeg and the libraries libmpv links (kept free of Python's ncurses
+      #          headers, which break mpv's Swift build)
+      # conda-forge's own osx-64 libmpv cannot be loaded (built without Cocoa: symbols
+      # left for dyld that nothing defines), so libmpv is built from source in the next step.
+      - name: "x86_64: install Python, build tools and libraries (osx-64) from conda-forge"
         id: x86_env
         if: ${{ !cancelled() && steps.tests.outcome != 'failure' }}
         timeout-minutes: 10
         env:
           MAMBA_ROOT_PREFIX: ${{ runner.temp }}/mamba-root
         run: |
-          PREFIX="$RUNNER_TEMP/x86_64-env"
+          ROOT="$RUNNER_TEMP/x86_64"
           MM="$RUNNER_TEMP/micromamba"
           curl -fsSL --retry 3 https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64 -o "$MM"
           chmod +x "$MM"
           echo "micromamba $(arch -x86_64 "$MM" --version)"
-          echo "::group::micromamba create python=$X86_PYTHON_VERSION pip mpv ffmpeg (conda-forge, osx-64)"
-          arch -x86_64 "$MM" create -y -v -p "$PREFIX" --platform osx-64 -c conda-forge --override-channels \
-            "python=$X86_PYTHON_VERSION" pip mpv ffmpeg </dev/null 2>&1
+          echo "::group::tools: python=$X86_PYTHON_VERSION pip meson ninja pkg-config"
+          arch -x86_64 "$MM" create -y -v -p "$ROOT/tools" --platform osx-64 -c conda-forge --override-channels \
+            "python=$X86_PYTHON_VERSION" pip meson ninja pkg-config </dev/null 2>&1
           echo "::endgroup::"
-          # libmpv.dylib is the unversioned link to libmpv.2.dylib; take either.
-          MPV_LIB="$PREFIX/lib/libmpv.dylib"
-          [ -e "$MPV_LIB" ] || MPV_LIB="$PREFIX/lib/libmpv.2.dylib"
+          echo "::group::deps: $X86_MPV_DEPS"
+          arch -x86_64 "$MM" create -y -v -p "$ROOT/deps" --platform osx-64 -c conda-forge --override-channels \
+            $X86_MPV_DEPS </dev/null 2>&1
+          echo "::endgroup::"
           {
-            echo "prefix=$PREFIX"
-            echo "python=$PREFIX/bin/python"
-            echo "lib=$MPV_LIB"
-            echo "bin=$PREFIX/bin"
+            echo "root=$ROOT"
+            echo "tools=$ROOT/tools"
+            echo "deps=$ROOT/deps"
+            echo "python=$ROOT/tools/bin/python"
           } >> "$GITHUB_OUTPUT"
-          python - "$PREFIX/conda-meta" > "$RUNNER_TEMP/deps-x86_64.txt" <<'PY'
-          import json, pathlib, sys
+
+      # mpv's Cocoa + Swift + Vulkan build, like Homebrew's (keeps VideoToolbox zero-copy
+      # decoding), checked by the script: x86_64, @loader_path / /usr/lib/swift rpaths only,
+      # no symbols left for dyld, no absolute library paths. Takes well under a minute.
+      - name: "x86_64: build libmpv ${{ env.MPV_SOURCE_VERSION }} from source"
+        id: x86_mpv
+        if: ${{ !cancelled() && steps.x86_env.outcome == 'success' }}
+        timeout-minutes: 10
+        env:
+          TOOLS: ${{ steps.x86_env.outputs.tools }}
+          DEPS: ${{ steps.x86_env.outputs.deps }}
+        run: |
+          .ci-tools/scripts/build_libmpv_x86_64.sh "$MPV_SOURCE_VERSION" "$MPV_SOURCE_SHA256" "$TOOLS" "$DEPS" "$RUNNER_TEMP/mpv-src"
+          {
+            echo "lib=$DEPS/lib/libmpv.dylib"
+            echo "bin=$DEPS/bin"
+          } >> "$GITHUB_OUTPUT"
+          python - "$DEPS/conda-meta" > "$RUNNER_TEMP/deps-x86_64.txt" <<'PY'
+          import json, os, pathlib, sys
           pkgs = {}
           for f in pathlib.Path(sys.argv[1]).glob("*.json"):
               rec = json.loads(f.read_text())
               pkgs[rec["name"]] = rec
-          for label, name in (("libmpv", "mpv"), ("ffmpeg", "ffmpeg"), ("python", "python")):
+          print(f"libmpv     mpv {os.environ['MPV_SOURCE_VERSION']} built from source (x86_64, Cocoa + Swift + Vulkan)")
+          for name in ("ffmpeg", "libplacebo", "libass"):
               rec = pkgs[name]
-              print(f"{label:7} conda-forge {name} {rec['version']} ({rec['build']})")
+              print(f"{name:10} conda-forge {name} {rec['version']} ({rec['build']})")
           PY
           cat "$RUNNER_TEMP/deps-x86_64.txt"
 
       - name: "x86_64: Python, libmpv and ffmpeg are x86_64"
         id: x86_check
-        if: ${{ !cancelled() && steps.x86_env.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.x86_mpv.outcome == 'success' }}
         env:
           X86_PYTHON: ${{ steps.x86_env.outputs.python }}
-          MPV_LIB: ${{ steps.x86_env.outputs.lib }}
-          FFMPEG_BIN: ${{ steps.x86_env.outputs.bin }}
+          MPV_LIB: ${{ steps.x86_mpv.outputs.lib }}
+          FFMPEG_BIN: ${{ steps.x86_mpv.outputs.bin }}
         run: |
           .ci-tools/scripts/check_mac_libs.sh x86_64 "$MPV_LIB" "$FFMPEG_BIN" "$X86_PYTHON"
           arch -x86_64 "$X86_PYTHON" -c 'import platform, sys; print(sys.version); assert platform.machine() == "x86_64", platform.machine()'
@@ -328,8 +357,8 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.tag.outputs.tag }}
           X86_PYTHON: ${{ steps.x86_env.outputs.python }}
-          MPV_LIB: ${{ steps.x86_env.outputs.lib }}
-          FFMPEG_BIN: ${{ steps.x86_env.outputs.bin }}
+          MPV_LIB: ${{ steps.x86_mpv.outputs.lib }}
+          FFMPEG_BIN: ${{ steps.x86_mpv.outputs.bin }}
         run: |
           TAG_ARGS=()
           if [ -n "$RELEASE_TAG" ]; then TAG_ARGS=(--tag "$RELEASE_TAG"); fi
@@ -340,7 +369,7 @@ jobs:
         id: x86_verify
         if: ${{ !cancelled() && steps.x86_build.outcome == 'success' }}
         env:
-          LIB_PREFIX: ${{ steps.x86_env.outputs.prefix }}
+          LIB_PREFIX: ${{ steps.x86_env.outputs.root }}
         run: .ci-tools/scripts/verify_mac_dmg.sh x86_64 dist/CuePlayback-macOS-x86_64.dmg dist/SHA256SUMS-macOS-x86_64.txt "$LIB_PREFIX"
 
       - name: "x86_64: upload"

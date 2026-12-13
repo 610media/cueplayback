@@ -3,7 +3,8 @@
 # checks build_release.py ran on dist/CuePlayback.app before making it:
 #
 #   1. the DMG matches its SHA256SUMS file;
-#   2. every Mach-O file in the app inside the DMG is exactly ARCH (lipo -archs);
+#   2. every Mach-O file in the app inside the DMG is exactly ARCH (lipo -archs) and has
+#      no rpath outside the app or macOS;
 #   3. the app, launched from the mounted DMG as ARCH (arch -ARCH, so an x86_64 build
 #      runs under Rosetta 2 on Apple Silicon) with an empty environment, loads libmpv
 #      from inside the app and no library from Homebrew, MacPorts or LIB_PREFIX (the
@@ -31,9 +32,16 @@ APP="$MNT/CuePlayback.app"
 # Every Mach-O, by content (dylibs, .so modules, frameworks, executables, ffmpeg...).
 count=0
 bad=0
+rpath_bad=0
 while IFS= read -r -d '' f; do
   if file -b "$f" | grep -q "Mach-O"; then
     count=$((count + 1))
+    # rpaths may only point inside the app (@loader_path / @executable_path) or at macOS.
+    while read -r rp; do
+      case "$rp" in @loader_path*|@executable_path*|/usr/lib/*|/System/*) ;;
+        *) echo "  rpath outside the app ($rp): ${f#"$MNT"/}"; rpath_bad=$((rpath_bad + 1)) ;;
+      esac
+    done < <(otool -l "$f" 2>/dev/null | awk '/cmd LC_RPATH/{r=1} r&&/ path /{print $2; r=0}')
     archs="$(lipo -archs "$f" 2>/dev/null || echo "?")"
     if [ "$archs" != "$ARCH" ]; then
       echo "  not $ARCH ($archs): ${f#"$MNT"/}"
@@ -42,6 +50,7 @@ while IFS= read -r -d '' f; do
   fi
 done < <(find "$APP" -type f -print0)
 [ "$count" -gt 0 ] || fail "no Mach-O files found in the app"
+[ "$rpath_bad" -eq 0 ] || fail "$rpath_bad rpaths point outside the app"
 [ "$bad" -eq 0 ] || fail "$bad of $count Mach-O files are not exactly $ARCH"
 echo "all $count Mach-O files are $ARCH"
 file "$APP/Contents/MacOS/CuePlayback"

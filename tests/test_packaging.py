@@ -139,7 +139,8 @@ def test_one_macos_runner_builds_arm64_then_x86_64_under_rosetta():
     names = ["Runner is Apple Silicon with Rosetta 2", "Install dependencies",
              "arm64: install mpv (libmpv + ffmpeg) with Homebrew", "arm64: libmpv and ffmpeg are arm64",
              "Run tests", "arm64: build CuePlayback.app and DMG", "arm64: verify the DMG", "arm64: upload",
-             "x86_64: install Python, mpv and ffmpeg (osx-64) from conda-forge",
+             "x86_64: install Python, build tools and libraries (osx-64) from conda-forge",
+             "x86_64: build libmpv ${{ env.MPV_SOURCE_VERSION }} from source",
              "x86_64: Python, libmpv and ffmpeg are x86_64", "x86_64: install dependencies",
              "x86_64: build CuePlayback.app and DMG", "x86_64: verify the DMG", "x86_64: upload"]
     order = _step_order(mac, *names)
@@ -162,8 +163,10 @@ def test_x86_64_build_is_independent_of_the_arm64_one():
     """An arm64 library or build failure must not stop the Intel DMG; failing tests do."""
     mac = workflow_jobs(WF.read_text(encoding="utf-8"))["build-macos"]
     assert "if: ${{ !cancelled() && steps.deps.outcome == 'success' }}" in _mac_step(mac, "Run tests")
-    chain = [("x86_64: install Python, mpv and ffmpeg (osx-64) from conda-forge", "steps.tests.outcome != 'failure'"),
-             ("x86_64: Python, libmpv and ffmpeg are x86_64", "steps.x86_env.outcome == 'success'"),
+    chain = [("x86_64: install Python, build tools and libraries (osx-64) from conda-forge",
+              "steps.tests.outcome != 'failure'"),
+             ("x86_64: build libmpv ${{ env.MPV_SOURCE_VERSION }} from source", "steps.x86_env.outcome == 'success'"),
+             ("x86_64: Python, libmpv and ffmpeg are x86_64", "steps.x86_mpv.outcome == 'success'"),
              ("x86_64: install dependencies", "steps.x86_check.outcome == 'success'"),
              ("x86_64: build CuePlayback.app and DMG", "steps.x86_deps.outcome == 'success'"),
              ("x86_64: verify the DMG", "steps.x86_build.outcome == 'success'"),
@@ -178,25 +181,63 @@ def test_x86_64_build_is_independent_of_the_arm64_one():
             assert f"dist/{f}" in upload, f
 
 
-def test_intel_mac_uses_prebuilt_conda_forge_python_and_libraries():
-    """Homebrew has no Intel bottles any more: the x86_64 app takes an osx-64 Python, mpv and
-    ffmpeg from conda-forge, and only that build does."""
+def test_intel_mac_uses_conda_forge_python_and_libraries_and_builds_libmpv():
+    """Homebrew has no Intel bottles any more: the x86_64 app takes an osx-64 Python and
+    libraries from conda-forge, and only that build does. conda-forge's own osx-64 libmpv
+    cannot be loaded, so libmpv is built from a pinned, checksummed mpv source release."""
     mac = workflow_jobs(WF.read_text(encoding="utf-8"))["build-macos"]
-    conda = _mac_step(mac, "x86_64: install Python, mpv and ffmpeg (osx-64) from conda-forge")
+    conda = _mac_step(mac, "x86_64: install Python, build tools and libraries (osx-64) from conda-forge")
     assert "timeout-minutes: 10" in conda and "MAMBA_ROOT_PREFIX: ${{ runner.temp }}/mamba-root" in conda
     url = "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64"
     assert f'curl -fsSL --retry 3 {url} -o "$MM"' in conda and 'chmod +x "$MM"' in conda
-    assert "micro.mamba.pm" not in conda and "tar " not in conda
-    assert ('arch -x86_64 "$MM" create -y -v -p "$PREFIX" --platform osx-64 -c conda-forge --override-channels \\\n'
-            '            "python=$X86_PYTHON_VERSION" pip mpv ffmpeg </dev/null 2>&1') in conda
-    assert "--quiet" not in conda and "mpv=" not in conda  # newest osx-64 mpv, solver output in the log
+    assert "micro.mamba.pm" not in conda and "tar " not in conda and "--quiet" not in conda
+    # Python and the build tools in one environment, the libraries (no Python) in another.
+    assert ('arch -x86_64 "$MM" create -y -v -p "$ROOT/tools" --platform osx-64 -c conda-forge --override-channels \\\n'
+            '            "python=$X86_PYTHON_VERSION" pip meson ninja pkg-config </dev/null 2>&1') in conda
+    assert ('arch -x86_64 "$MM" create -y -v -p "$ROOT/deps" --platform osx-64 -c conda-forge --override-channels \\\n'
+            '            $X86_MPV_DEPS </dev/null 2>&1') in conda
+    deps = re.search(r'X86_MPV_DEPS: "([^"]+)"', mac).group(1).split()
+    assert "mpv" not in deps and "python" not in deps  # never conda-forge's libmpv; no ncurses headers
+    for lib in ("ffmpeg", "libplacebo", "libass", "libiconv", "libvulkan-headers", "libvulkan-loader", "expat"):
+        assert lib in deps, lib
     assert re.search(r'X86_PYTHON_VERSION: "3\.\d+"', mac)
-    assert 'echo "python=$PREFIX/bin/python"' in conda and 'echo "lib=$MPV_LIB"' in conda
-    assert '[ -e "$MPV_LIB" ] || MPV_LIB="$PREFIX/lib/libmpv.2.dylib"' in conda
-    assert 'python - "$PREFIX/conda-meta" > "$RUNNER_TEMP/deps-x86_64.txt"' in conda and "list --json" not in conda
+    assert 'echo "python=$ROOT/tools/bin/python"' in conda and 'echo "deps=$ROOT/deps"' in conda
     assert "brew " not in conda
+    # libmpv from the pinned source release, by the shared script.
+    assert re.search(r'MPV_SOURCE_VERSION: "\d+\.\d+\.\d+"', mac)
+    assert re.search(r'MPV_SOURCE_SHA256: "[0-9a-f]{64}"', mac)
+    mpv = _mac_step(mac, "x86_64: build libmpv ${{ env.MPV_SOURCE_VERSION }} from source")
+    assert ('.ci-tools/scripts/build_libmpv_x86_64.sh "$MPV_SOURCE_VERSION" "$MPV_SOURCE_SHA256" "$TOOLS" "$DEPS" '
+            '"$RUNNER_TEMP/mpv-src"') in mpv
+    assert 'echo "lib=$DEPS/lib/libmpv.dylib"' in mpv and 'echo "bin=$DEPS/bin"' in mpv
+    assert 'python - "$DEPS/conda-meta" > "$RUNNER_TEMP/deps-x86_64.txt"' in mpv
+    # Everything after it uses that libmpv; the DMG check covers both environments.
+    build = _mac_step(mac, "x86_64: build CuePlayback.app and DMG")
+    assert "MPV_LIB: ${{ steps.x86_mpv.outputs.lib }}" in build and "FFMPEG_BIN: ${{ steps.x86_mpv.outputs.bin }}" in build
+    assert "LIB_PREFIX: ${{ steps.x86_env.outputs.root }}" in _mac_step(mac, "x86_64: verify the DMG")
     brew = _mac_step(mac, "arm64: install mpv (libmpv + ffmpeg) with Homebrew")
     assert 'echo "lib=$(brew --prefix mpv)/lib/libmpv.dylib"' in brew and "timeout-minutes: 12" in brew
+
+
+def test_libmpv_x86_64_build_script():
+    sh = (ROOT / "scripts" / "build_libmpv_x86_64.sh").read_text(encoding="utf-8")
+    assert "set -euo pipefail" in sh
+    # Pinned source, verified before use.
+    assert 'https://github.com/mpv-player/mpv/archive/refs/tags/v$VERSION.tar.gz' in sh
+    assert 'echo "$SHA256  $TARBALL" | shasum -a 256 -c -' in sh
+    assert 'grep -qiE "curses|unctrl"' in sh  # Python's ncurses headers break the Swift build
+    # Cocoa + Swift + Vulkan (Homebrew's set), so utils-mac.c and VideoToolbox-GL are in.
+    for opt in ("-Dlibmpv=true", "-Dcplayer=false", "-Dcocoa=enabled", "-Dswift-build=enabled",
+                "-Dgl-cocoa=enabled", "-Dvideotoolbox-gl=enabled", "-Dvulkan=enabled", "-Diconv=enabled",
+                "-Dcoreaudio=enabled", "-Davfoundation=enabled", "-target x86_64-apple-macosx11.0"):
+        assert opt in sh, opt
+    assert "arch -x86_64 /usr/bin/env" in sh and "MACOSX_DEPLOYMENT_TARGET=11.0" in sh
+    assert 'LINK="-arch x86_64 $DEPS/lib/libiconv.2.dylib' in sh  # not -liconv: macOS's iconv would win
+    # The result: x86_64, no symbols left for dyld, no absolute library paths, known rpaths only.
+    assert 'grep "dynamically looked up"' in sh and "::error::libmpv leaves symbols for dyld to find" in sh
+    assert "grep -vE '^(@rpath/|/System/|/usr/lib/)'" in sh
+    assert 'install_name_tool -delete_rpath "$rpath" "$LIB"' in sh and 'codesign --force --sign - "$LIB"' in sh
+    assert 'test "$(lipo -archs "$LIB")" = x86_64' in sh
 
 
 def test_libraries_and_dmgs_are_checked_for_each_architecture():
@@ -232,7 +273,10 @@ def test_check_scripts():
     assert "DYLD_PRINT_LIBRARIES=1" in dmg
     assert 'grep -q "libmpv available: True (.*CuePlayback.app/Contents/Frameworks/" "$REPORT"' in dmg
     assert 'grep -E "(/opt/homebrew|/usr/local|/opt/local)/" "$DYLD_LOG"' in dmg and 'grep -F "$LIB_PREFIX/"' in dmg
-    for script in ("check_mac_libs.sh", "verify_mac_dmg.sh"):
+    # No rpath in the shipped app may point outside it or macOS (build-time rpaths are replaced).
+    assert "case \"$rp\" in @loader_path*|@executable_path*|/usr/lib/*|/System/*) ;;" in dmg
+    assert '[ "$rpath_bad" -eq 0 ]' in dmg
+    for script in ("check_mac_libs.sh", "verify_mac_dmg.sh", "build_libmpv_x86_64.sh"):
         path = ROOT / "scripts" / script
         assert path.read_bytes().startswith(b"#!/bin/bash\n") and b"\r\n" not in path.read_bytes()
         if sys.platform != "win32":
