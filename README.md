@@ -94,7 +94,10 @@ CuePlayback ships as standalone apps: users need no Python, mpv or FFmpeg.
 |---|---|---|
 | Windows x64 | `CuePlayback-Windows-x64.zip` | `CuePlayback\CuePlayback.exe` plus its `_internal` folder (fast start; recommended) |
 | Windows x64 | `CuePlayback.exe` | the same app as one self-extracting file (slower start: it unpacks to `%TEMP%` on every launch) |
-| macOS (Intel; Apple Silicon via Rosetta 2) | `CuePlayback-macOS.dmg` | `CuePlayback.app`; drag it to Applications |
+| macOS, Apple Silicon (M1, M2, M3, M4 and later) | `CuePlayback-macOS-arm64.dmg` | native arm64 `CuePlayback.app`; drag it to Applications |
+| macOS, Intel (x86_64) | `CuePlayback-macOS-x86_64.dmg` | native x86_64 `CuePlayback.app`; drag it to Applications |
+
+Each DMG has a `SHA256SUMS-macOS-<arch>.txt` next to it. The two apps are not interchangeable: an Intel Mac reports "not supported on this Mac" for the arm64 DMG. On an Apple Silicon Mac the x86_64 app would run under Rosetta 2, but the arm64 one is the one to use.
 
 Both bundle libmpv, ffmpeg and ffprobe in `assets/bin` inside the app, the `qpb` icons, and every Qt plugin they use. The macOS app registers `.cueplay` files (bundle id `net.cueplayback.app`), so double-clicking a show opens it. User caches (`thumbnails/`, `waveforms/`, `countdown/`) and the log file (`logs/cueplayback.log`; packaged builds have no console) live in `%APPDATA%\CuePlayback` on Windows and `~/Library/Application Support/CuePlayback` on macOS.
 
@@ -104,17 +107,17 @@ Both bundle libmpv, ffmpeg and ffprobe in `assets/bin` inside the app, the `qpb`
 .\.venv\Scripts\python.exe scripts\build_release.py --ffmpeg-dir C:\path\to\ffmpeg\bin
 ```
 
-This writes `dist\CuePlayback\`, `dist\CuePlayback-Windows-x64.zip` and `dist\CuePlayback.exe` (`--no-onefile` skips the single file). Use `--no-ffmpeg` to leave out thumbnails, waveforms and media info. On macOS, run `brew install mpv` and then `python3 scripts/build_release.py` to get `dist/CuePlayback.app` and `dist/CuePlayback-macOS.dmg`. Every build is launched once with `--smoke-test`, from an empty folder with a bare `PATH`, and fails unless libmpv loads from inside the bundle. On macOS the build also fails if any library in the app still points at Homebrew.
+This writes `dist\CuePlayback\`, `dist\CuePlayback-Windows-x64.zip` and `dist\CuePlayback.exe` (`--no-onefile` skips the single file). Use `--no-ffmpeg` to leave out thumbnails, waveforms and media info. On macOS, run `brew install mpv` and then `python3 scripts/build_release.py` to get `dist/CuePlayback.app`, `dist/CuePlayback-macOS-<arch>.dmg` and `dist/SHA256SUMS-macOS-<arch>.txt`, where `<arch>` is this Mac's CPU (`arm64` or `x86_64`; `--arch` states it explicitly). The build uses the Homebrew that matches the target (`/opt/homebrew` for arm64, `/usr/local` for x86_64) and must run on a Python of that architecture, so build the Intel app on an Intel Mac, or under Rosetta with an x86_64 Python and Intel Homebrew. It fails if any library in the app isn't exactly the target architecture (`lipo -archs`). Every build is launched once with `--smoke-test`, from an empty folder with a bare `PATH`, and fails unless libmpv loads from inside the bundle. On macOS the build also fails if any library in the app still points at Homebrew.
 
 **Release from GitHub**: `.github/workflows/build-release.yml` runs on `v*` tags and on demand (*Run workflow*):
 - `build-windows` downloads the newest shinchiro libmpv and BtbN's LGPL *shared* FFmpeg (`scripts/fetch_windows_deps.py`), runs the tests, then builds and smoke-tests both Windows downloads.
-- `build-macos` (on the `macos-15-intel` image, because the hosted arm64 pools kept timing out in the queue) installs mpv with Homebrew, runs the tests, then builds, checks and smoke-tests the app and DMG.
+- `build-macos` runs twice, natively: `arm64` on `macos-latest` and `x86_64` on `macos-15-intel`. Each leg checks that the runner, its Python and Homebrew's libmpv are that architecture, installs mpv, runs the tests, builds, checks and smoke-tests the app and DMG, then launches the app again with `DYLD_PRINT_LIBRARIES` and fails if anything loads from `/opt/homebrew` or `/usr/local`.
 - On a tag, `release` publishes the GitHub Release as soon as `build-windows` passes: the zip, the exe, `SHA256SUMS-Windows.txt` and `CuePlayback-Windows-x64-deps.txt` (the exact libmpv / FFmpeg builds bundled). It doesn't wait for macOS.
-- `release-macos` then adds `CuePlayback-macOS.dmg`, `SHA256SUMS-macOS.txt` and `CuePlayback-macOS-deps.txt` to the same release when `build-macos` passes. If the macOS job fails or never gets a runner, the release ships Windows-only; open the run and use *Re-run failed jobs* later, which rebuilds macOS and attaches the DMG.
+- `release-macos` then adds `CuePlayback-macOS-<arch>.dmg`, `SHA256SUMS-macOS-<arch>.txt` and `CuePlayback-macOS-<arch>-deps.txt` to the same release, once for each architecture whose build passed. One architecture failing doesn't hold back the other, or Windows. Use *Re-run failed jobs* later to rebuild the missing one and attach its DMG.
 
 The tag must match `__version__` (`src/cueplayback/__init__.py` and `pyproject.toml`), or the build stops. Pin the native builds for a reproducible release with `MPV_WINBUILD_TAG` / `FFMPEG_BRANCH` in the workflow.
 
-Not done yet: code signing. The Windows exe is unsigned (SmartScreen warns on first launch). The macOS app is ad-hoc signed and not notarized, so first launch needs right-click → *Open*, or *System Settings → Privacy & Security → Open Anyway*. Signing and notarization need a code-signing certificate and an Apple Developer ID. There's no native Apple Silicon build either: the DMG is x86_64, so on an M-series Mac macOS offers to install Rosetta 2 on first launch, and the app runs translated (hardware video decoding still works). Windows `.cueplay` file association needs an installer (the zip registers nothing).
+Not done yet: code signing. The Windows exe is unsigned (SmartScreen warns on first launch). The macOS app is ad-hoc signed and not notarized, so first launch needs right-click → *Open*, or *System Settings → Privacy & Security → Open Anyway*. Signing and notarization need a code-signing certificate and an Apple Developer ID. Windows `.cueplay` file association needs an installer (the zip registers nothing).
 
 ## Setup
 

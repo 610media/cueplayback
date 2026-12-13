@@ -1,9 +1,10 @@
 name: Build & Release
 
-# Push a version tag (git tag v1.0.0 && git push origin v1.0.0) to build both
-# installers and publish a GitHub Release. "Run workflow" builds without releasing.
-# The Windows downloads are published as soon as build-windows passes; the macOS DMG
-# is added to the same release when build-macos passes, even on a later re-run.
+# Push a version tag (git tag v1.0.0 && git push origin v1.0.0) to build every
+# installer and publish a GitHub Release. "Run workflow" builds without releasing.
+# The Windows downloads are published as soon as build-windows passes; each macOS DMG
+# (native arm64 for Apple Silicon, native x86_64 for Intel) is added to the same
+# release when its own build passes, even on a later re-run.
 on:
   push:
     tags: ["v*"]
@@ -70,11 +71,22 @@ jobs:
           compression-level: 0  # already compressed
 
   build-macos:
-    # Intel (x86_64) image: the hosted arm64 pools kept timing out in the queue. The
-    # DMG is therefore an Intel build; Apple Silicon Macs run it through Rosetta 2.
-    # If this pool is congested too, the Windows release is still published (see the
-    # release jobs below); re-run this job later to add the DMG to the same release.
-    runs-on: macos-15-intel
+    # Two native builds, one per CPU, each on a runner of that architecture so Homebrew
+    # installs native libmpv / ffmpeg and PyInstaller bundles a native Python:
+    #   arm64  (Apple Silicon: M1, M2, M3, M4 and later) on macos-latest
+    #   x86_64 (Intel Macs)                              on macos-15-intel
+    # fail-fast is off and each architecture publishes on its own (release-macos below),
+    # so a congested or failing pool never holds back the other DMG or the Windows release.
+    name: build-macos (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     # A normal run takes well under this; anything stalled fails fast instead of
     # burning the hosted runner for an hour.
     timeout-minutes: 20
@@ -102,6 +114,12 @@ jobs:
       # mpv's tree with --overwrite (no --force: keg-only formulae stay unlinked, as
       # Homebrew intends). The build only uses the opt prefixes ($(brew --prefix mpv) /
       # ffmpeg), so the file checks at the end decide whether this step passes.
+      - name: Runner architecture is ${{ matrix.arch }}
+        run: |
+          echo "runner: $(uname -m), python: $(python -c 'import platform; print(platform.machine())')"
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          test "$(python -c 'import platform; print(platform.machine())')" = "${{ matrix.arch }}"
+
       - name: Install mpv (libmpv + ffmpeg) with Homebrew
         timeout-minutes: 12
         run: |
@@ -113,7 +131,8 @@ jobs:
           MPV_LIB="$(brew --prefix mpv)/lib/libmpv.dylib"
           FFMPEG_BIN="$(brew --prefix ffmpeg)/bin"
           test -f "$MPV_LIB" && test -x "$FFMPEG_BIN/ffmpeg" && test -x "$FFMPEG_BIN/ffprobe"
-          echo "libmpv: $(readlink -f "$MPV_LIB")"
+          echo "libmpv: $(readlink -f "$MPV_LIB") ($(lipo -archs "$MPV_LIB"))"
+          test "$(lipo -archs "$MPV_LIB")" = "${{ matrix.arch }}"  # native Homebrew for this runner
           { echo "libmpv  Homebrew mpv $(brew list --versions mpv)"; echo "ffmpeg  Homebrew $(brew list --versions ffmpeg)"; } > deps.txt
 
       - name: Install dependencies
@@ -126,30 +145,51 @@ jobs:
 
       # PyInstaller copies libmpv and every Homebrew dylib it needs into the .app and
       # rewrites their load paths; build_release.py then fails if any Mach-O in the bundle
-      # still points at Homebrew (/usr/local on Intel, /opt/homebrew on arm64), verifies
-      # the signature and smoke-tests the app.
-      - name: Build CuePlayback.app and DMG
+      # still points at Homebrew (/usr/local on Intel, /opt/homebrew on arm64) or is not
+      # exactly ${{ matrix.arch }} (lipo -archs), verifies the signature, smoke-tests the app
+      # (libmpv must load from inside it) and writes the DMG and its SHA256SUMS file.
+      - name: Build CuePlayback.app and DMG (${{ matrix.arch }})
         run: |
           TAG_ARGS=()
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then TAG_ARGS=(--tag "$GITHUB_REF_NAME"); fi
-          python scripts/build_release.py "${TAG_ARGS[@]}"
-          cp deps.txt dist/CuePlayback-macOS-deps.txt
+          python scripts/build_release.py --arch "${{ matrix.arch }}" "${TAG_ARGS[@]}"
+          cp deps.txt "dist/CuePlayback-macOS-${{ matrix.arch }}-deps.txt"
+
+      # Independent of the build's own checks: launch the packaged app with no Homebrew on
+      # its library path, record every image dyld loads, and fail on anything from Homebrew.
+      - name: libmpv loads from inside the app only
+        run: |
+          REPORT="$RUNNER_TEMP/smoke.txt"
+          cd "$RUNNER_TEMP"
+          env -i HOME="$HOME" PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen DYLD_PRINT_LIBRARIES=1 \
+            CUEPLAYBACK_SMOKE_REPORT="$REPORT" \
+            "$GITHUB_WORKSPACE/dist/CuePlayback.app/Contents/MacOS/CuePlayback" --smoke-test 2> dyld.txt || true
+          cat "$REPORT"
+          grep -q "libmpv available: True (.*CuePlayback.app/Contents/Frameworks/" "$REPORT"
+          grep -q "CuePlayback.app/Contents/Frameworks/assets/bin/libmpv" dyld.txt
+          if grep -E "(/opt/homebrew|/usr/local)/" dyld.txt; then
+            echo "::error::the app loaded libraries from Homebrew"; exit 1
+          fi
+          cd "$GITHUB_WORKSPACE/dist"
+          shasum -a 256 -c "SHA256SUMS-macOS-${{ matrix.arch }}.txt"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: CuePlayback-macOS
+          name: CuePlayback-macOS-${{ matrix.arch }}
           path: |
-            dist/CuePlayback-macOS.dmg
-            dist/CuePlayback-macOS-deps.txt
+            dist/CuePlayback-macOS-${{ matrix.arch }}.dmg
+            dist/SHA256SUMS-macOS-${{ matrix.arch }}.txt
+            dist/CuePlayback-macOS-${{ matrix.arch }}-deps.txt
           if-no-files-found: error
           compression-level: 0
 
   # Publishing is split per platform so a macOS runner outage (or a long queue) never
   # holds back the Windows release: `release` waits only for build-windows and creates
-  # the release; `release-macos` adds the DMG to that same release whenever
-  # build-macos succeeds, including when it is re-run later ("Re-run failed jobs"
-  # re-runs build-macos and then release-macos). Each platform publishes its own
-  # checksum and bundled-components files, so neither job overwrites the other's.
+  # the release; `release-macos` adds each architecture's DMG to that same release
+  # whenever that architecture's build succeeded, including when it is re-run later
+  # ("Re-run failed jobs" re-runs the failed build-macos leg and then release-macos).
+  # Each platform and architecture publishes its own checksum and bundled-components
+  # files, so no job overwrites another's.
   release:
     if: ${{ !cancelled() && needs.build-windows.result == 'success' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
     needs: [build-windows]
@@ -184,33 +224,48 @@ jobs:
             artifacts/CuePlayback-Windows-x64-deps.txt
 
   release-macos:
-    # Needs `release` too, so the release already exists and the two jobs never race
-    # to create it. Skipped (not failed) when build-macos fails or never gets a runner.
-    if: ${{ !cancelled() && needs.build-macos.result == 'success' && needs.release.result == 'success' }}
+    # Needs `release` too, so the release already exists and the jobs never race to
+    # create it. One leg per architecture. A matrix job's result is "failure" when any leg
+    # failed, so each leg checks for its own architecture's artifact instead: the arm64
+    # DMG still ships when the Intel build failed, and vice versa.
+    name: release-macos (${{ matrix.arch }})
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.build-macos.result != 'skipped' }}
     needs: [build-macos, release]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write  # upload assets to the existing release
     steps:
       - uses: actions/download-artifact@v4
+        id: download
+        continue-on-error: true  # no artifact: this architecture's build failed
         with:
-          name: CuePlayback-macOS
+          name: CuePlayback-macOS-${{ matrix.arch }}
           path: artifacts
 
+      - name: No ${{ matrix.arch }} build to publish
+        if: ${{ steps.download.outcome != 'success' }}
+        run: echo "::warning::build-macos (${{ matrix.arch }}) did not succeed; re-run it to add CuePlayback-macOS-${{ matrix.arch }}.dmg"
+
       - name: Checksums
+        if: ${{ steps.download.outcome == 'success' }}
         working-directory: artifacts
         run: |
-          sha256sum CuePlayback-macOS.dmg > SHA256SUMS-macOS.txt
-          cat SHA256SUMS-macOS.txt
+          sha256sum -c SHA256SUMS-macOS-${{ matrix.arch }}.txt
+          cat SHA256SUMS-macOS-${{ matrix.arch }}.txt
 
-      - name: Add the DMG to the GitHub Release
+      - name: Add the ${{ matrix.arch }} DMG to the GitHub Release
+        if: ${{ steps.download.outcome == 'success' }}
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
         with:
           tag_name: ${{ github.ref_name }}  # existing release: only adds/replaces these files
           fail_on_unmatched_files: true
           overwrite_files: true
           files: |
-            artifacts/CuePlayback-macOS.dmg
-            artifacts/SHA256SUMS-macOS.txt
-            artifacts/CuePlayback-macOS-deps.txt
+            artifacts/CuePlayback-macOS-${{ matrix.arch }}.dmg
+            artifacts/SHA256SUMS-macOS-${{ matrix.arch }}.txt
+            artifacts/CuePlayback-macOS-${{ matrix.arch }}-deps.txt

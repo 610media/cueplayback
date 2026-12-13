@@ -98,8 +98,28 @@ def test_release_workflow_shape():
     jobs = workflow_jobs(wf)
     assert set(jobs) == {"build-windows", "build-macos", "release", "release-macos"}
     assert "runs-on: windows-latest" in jobs["build-windows"]
-    # Intel image: the hosted arm64 pools time out in the queue; Rosetta 2 runs it on Apple Silicon.
-    assert "runs-on: macos-15-intel\n" in jobs["build-macos"]
+    # One native build per Mac CPU, each on a runner of that architecture.
+    mac = jobs["build-macos"]
+    assert "runs-on: ${{ matrix.runner }}\n" in mac and "fail-fast: false" in mac
+    assert "- arch: arm64\n            runner: macos-latest\n" in mac
+    assert "- arch: x86_64\n            runner: macos-15-intel\n" in mac
+    assert 'test "$(uname -m)" = "${{ matrix.arch }}"' in mac  # the runner really is that CPU
+    assert 'test "$(lipo -archs "$MPV_LIB")" = "${{ matrix.arch }}"' in mac  # native Homebrew libmpv
+    assert "python -m pytest" in mac
+    assert 'build_release.py --arch "${{ matrix.arch }}"' in mac
+
+
+def test_macos_build_proves_libmpv_loads_from_the_app():
+    mac = workflow_jobs((ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8"))["build-macos"]
+    step = mac.split("- name: libmpv loads from inside the app only", 1)[1].split("- uses:", 1)[0]
+    assert "env -i" in step and "DYLD_PRINT_LIBRARIES=1" in step and "--smoke-test" in step
+    assert "CuePlayback.app/Contents/Frameworks/assets/bin/libmpv" in step
+    assert 'grep -E "(/opt/homebrew|/usr/local)/" dyld.txt' in step and "exit 1" in step
+    assert 'shasum -a 256 -c "SHA256SUMS-macOS-${{ matrix.arch }}.txt"' in step
+    upload = mac.split("actions/upload-artifact", 1)[1]
+    assert "name: CuePlayback-macOS-${{ matrix.arch }}\n" in upload
+    for f in ("CuePlayback-macOS-${{ matrix.arch }}.dmg", "SHA256SUMS-macOS-${{ matrix.arch }}.txt"):
+        assert f"dist/{f}" in upload, f
 
 
 def test_macos_homebrew_cannot_stall_the_build():
@@ -127,11 +147,17 @@ def test_macos_outage_never_blocks_the_windows_release():
     assert "github.ref_type == 'tag'" in win and "startsWith(github.ref_name, 'v')" in win
     # ...and the DMG is added to that same release only when the macOS build succeeds
     # (a re-run of build-macos re-runs this dependent job too).
-    assert "needs: [build-macos, release]" in mac
-    assert "needs.build-macos.result == 'success'" in mac and "needs.release.result == 'success'" in mac
+    assert "needs: [build-macos, release]" in mac and "needs.release.result == 'success'" in mac
+    # One leg per architecture; a leg publishes only if its own build produced an artifact, so a
+    # failed Intel build never holds back the Apple Silicon DMG (or the other way round).
+    assert "arch: [arm64, x86_64]" in mac and "fail-fast: false" in mac
+    assert "needs.build-macos.result != 'skipped'" in mac
+    assert "name: CuePlayback-macOS-${{ matrix.arch }}\n" in mac and "continue-on-error: true" in mac
+    assert mac.count("if: ${{ steps.download.outcome == 'success' }}") == 2
 
+    mac_files = ["CuePlayback-macOS-${{ matrix.arch }}.dmg", "SHA256SUMS-macOS-${{ matrix.arch }}.txt"]
     for body, files in ((win, ["CuePlayback-Windows-x64.zip", "CuePlayback.exe", "SHA256SUMS-Windows.txt"]),
-                        (mac, ["CuePlayback-macOS.dmg", "SHA256SUMS-macOS.txt"])):
+                        (mac, mac_files)):
         assert "contents: write" in body
         # Third-party action with write access: pinned to a full commit, updating in place.
         assert re.search(r"uses: softprops/action-gh-release@[0-9a-f]{40}  # v2\.", body)
@@ -139,7 +165,8 @@ def test_macos_outage_never_blocks_the_windows_release():
         assert "fail_on_unmatched_files: true" in body
         for f in files:
             assert f"artifacts/{f}" in body, f
-    assert "CuePlayback-macOS.dmg" not in win and "CuePlayback.exe" not in mac
+    assert "CuePlayback-macOS" not in win and "CuePlayback.exe" not in mac
+    assert "CuePlayback-macOS.dmg" not in mac  # no architecture-less DMG any more
 
 
 # --------------------------------------------------------------------------- #
@@ -200,7 +227,102 @@ def test_spec_bundles_both_libmpv_names_on_macos():
     assert '("libmpv.dylib", "libmpv.2.dylib")' in spec
     assert '(str(copy), "assets/bin"), (str(copy), ".")' in spec  # Frameworks/assets/bin + Frameworks
     assert build_release.MAC_LIBMPV_NAMES == ("libmpv.dylib", "libmpv.2.dylib")
-    assert build_release.HOMEBREW_MPV_LIBS[0] == Path("/opt/homebrew/opt/mpv/lib")
+    assert build_release.HOMEBREW_MPV_LIBS == {"arm64": Path("/opt/homebrew/opt/mpv/lib"),
+                                               "x86_64": Path("/usr/local/opt/mpv/lib")}
+
+
+# --------------------------------------------------------------------------- #
+# macOS architectures
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("machine, arch", [("arm64", "arm64"), ("aarch64", "arm64"),
+                                           ("x86_64", "x86_64"), ("AMD64", "x86_64")])
+def test_host_mac_arch(machine, arch):
+    assert build_release.host_mac_arch(machine) == arch
+
+
+def test_host_mac_arch_rejects_unknown_cpu():
+    with pytest.raises(SystemExit):
+        build_release.host_mac_arch("ppc")
+
+
+@pytest.mark.parametrize("arch", ["arm64", "x86_64"])
+def test_mac_release_file_names(arch):
+    assert build_release.mac_dmg_name(arch) == f"CuePlayback-macOS-{arch}.dmg"
+    assert build_release.mac_sums_name(arch) == f"SHA256SUMS-macOS-{arch}.txt"
+
+
+def test_homebrew_is_picked_by_architecture(monkeypatch):
+    """An arm64 build never takes Intel Homebrew's libmpv from /usr/local, and vice versa."""
+    seen = []
+    monkeypatch.setattr(build_release, "brew_prefix", lambda formula="": None)
+    monkeypatch.setattr(Path, "is_dir", lambda self: seen.append(str(self)) or False)
+    assert build_release.homebrew_libmpv("arm64") is None and seen == ["/opt/homebrew/opt/mpv"]
+    seen.clear()
+    assert build_release.homebrew_libmpv("x86_64") is None and seen == ["/usr/local/opt/mpv"]
+    # `brew` on PATH belonging to the other architecture's Homebrew is ignored.
+    monkeypatch.setattr(build_release, "brew_prefix", lambda formula="": Path("/opt/homebrew/opt/mpv"))
+    monkeypatch.setattr(Path, "is_dir", lambda self: str(self) == "/opt/homebrew/opt/mpv")
+    assert build_release.homebrew_formula_dir("mpv", "x86_64") is None
+    assert build_release.homebrew_formula_dir("mpv", "arm64") == Path("/opt/homebrew/opt/mpv")
+
+
+def test_build_refuses_a_foreign_architecture(monkeypatch):
+    monkeypatch.setattr(build_release, "IS_MAC", True)
+    monkeypatch.setattr(build_release, "IS_WIN", False)
+    monkeypatch.setattr(build_release, "check_version", lambda tag: None)
+    other = {"arm64": "x86_64", "x86_64": "arm64"}
+    monkeypatch.setattr(build_release, "host_mac_arch", lambda machine=None: "arm64")
+    with pytest.raises(SystemExit, match="Cannot build x86_64 with this arm64 Python"):
+        build_release.main(["--arch", other["arm64"]])
+
+
+def _fake_macho(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 28)
+    return path
+
+
+@pytest.mark.parametrize("arch", ["arm64", "x86_64"])
+def test_check_mac_arch(monkeypatch, tmp_path, arch):
+    app = tmp_path / "CuePlayback.app"
+    fw = app / "Contents" / "Frameworks"
+    files = [_fake_macho(fw / "assets" / "bin" / "libmpv.dylib"), _fake_macho(fw / "libavcodec.63.dylib"),
+             _fake_macho(app / "Contents" / "MacOS" / "CuePlayback")]
+    (fw / "base_library.zip").write_bytes(b"PK")  # not Mach-O: ignored
+    archs = {str(f): {arch} for f in files}
+    monkeypatch.setattr(build_release, "macho_archs",
+                        lambda p: archs.get(str(p)) if str(p) in archs else None)
+    build_release.check_mac_arch(app, arch)
+
+    other = "x86_64" if arch == "arm64" else "arm64"
+    archs[str(files[1])] = {other}  # a Homebrew dylib of the wrong CPU slipped in
+    with pytest.raises(SystemExit, match="libavcodec"):
+        build_release.check_mac_arch(app, arch)
+    archs[str(files[1])] = {"arm64", "x86_64"}  # universal: not thinned to the target
+    with pytest.raises(SystemExit, match="libavcodec"):
+        build_release.check_mac_arch(app, arch)
+    archs[str(files[1])] = {arch}
+    archs[str(files[0])] = {other}
+    with pytest.raises(SystemExit, match="not a .* libmpv"):
+        build_release.check_mac_arch(app, arch)
+
+
+def test_checksum_file_format(tmp_path):
+    import hashlib
+
+    dmg = tmp_path / "CuePlayback-macOS-arm64.dmg"
+    dmg.write_bytes(b"dmg bytes")
+    sums = tmp_path / "SHA256SUMS-macOS-arm64.txt"
+    build_release.write_checksums([dmg], sums)
+    assert sums.read_text() == f"{hashlib.sha256(b'dmg bytes').hexdigest()}  CuePlayback-macOS-arm64.dmg\n"
+
+
+def test_spec_targets_one_mac_architecture():
+    spec = (ROOT / "cueplayback.spec").read_text(encoding="utf-8")
+    assert 'os.environ.get("CUEPLAYBACK_MAC_ARCH")' in spec
+    assert "target_arch=MAC_ARCH" in spec
+    assert '"LSArchitecturePriority": [MAC_ARCH]' in spec
+    assert 'MAC_ARCH not in ("arm64", "x86_64")' in spec
 
 
 def test_user_cache_locations(monkeypatch, tmp_path):

@@ -9,12 +9,16 @@ and passes them in with environment variables:
                          and, for shared ffmpeg builds, their DLLs.
                          Default: every file in the repo's assets/bin/.
   CUEPLAYBACK_ONEFILE    "1" for a single self-extracting CuePlayback.exe (Windows only).
+  CUEPLAYBACK_MAC_ARCH   macOS target: "arm64" (Apple Silicon) or "x86_64" (Intel). Default:
+                         this Mac's CPU. Sets PyInstaller's target_arch (one native architecture,
+                         universal libraries are thinned) and LSArchitecturePriority.
   CUEPLAYBACK_VERSION_FILE  Windows version resource (written by build_release.py).
 
 Run it directly with:  pyinstaller --noconfirm cueplayback.spec
 """
 
 import os
+import platform
 import shutil
 import sys
 from pathlib import Path
@@ -27,6 +31,12 @@ IS_WIN = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 ONEFILE = IS_WIN and os.environ.get("CUEPLAYBACK_ONEFILE") == "1"
 BUNDLE_ID = "net.cueplayback.app"
+MAC_ARCH = None
+if IS_MAC:
+    MAC_ARCH = os.environ.get("CUEPLAYBACK_MAC_ARCH") or (
+        "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64")
+    if MAC_ARCH not in ("arm64", "x86_64"):
+        raise SystemExit(f"CUEPLAYBACK_MAC_ARCH must be arm64 or x86_64, not {MAC_ARCH!r}")
 ICONS = ROOT / "assets" / "icons"
 
 raw = os.environ.get("CUEPLAYBACK_BINARIES", "")
@@ -108,6 +118,7 @@ common = dict(
     codesign_identity=None,  # ad-hoc signing on macOS; see README for Developer ID
     entitlements_file=None,
     argv_emulation=False,  # main.py handles QEvent.FileOpen itself
+    target_arch=MAC_ARCH,  # macOS: one native architecture per app (arm64 or x86_64)
 )
 
 if ONEFILE:
@@ -129,6 +140,8 @@ else:
                 "CFBundleVersion": __version__,
                 "CFBundleIdentifier": BUNDLE_ID,
                 "LSMinimumSystemVersion": "12.0",
+                # Native build for exactly one CPU: arm64 (Apple Silicon) or x86_64 (Intel).
+                "LSArchitecturePriority": [MAC_ARCH],
                 "LSApplicationCategoryType": "public.app-category.video",
                 "NSHighResolutionCapable": True,
                 "NSRequiresAquaSystemAppearance": False,  # follows Dark Mode

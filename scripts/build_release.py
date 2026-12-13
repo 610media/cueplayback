@@ -3,14 +3,21 @@
     python scripts/build_release.py                       # this platform, default options
     python scripts/build_release.py --ffmpeg-dir C:/ffmpeg/bin
     python scripts/build_release.py --tag v1.0.0          # CI: fail unless the tag matches the version
+    python scripts/build_release.py --arch x86_64         # macOS: target (default: this Mac's CPU)
 
 Windows produces ``dist/CuePlayback/`` (folder build), ``dist/CuePlayback-Windows-x64.zip``
 and, unless ``--no-onefile``, a single-file ``dist/CuePlayback.exe``.
-macOS produces ``dist/CuePlayback.app`` and ``dist/CuePlayback-macOS.dmg``.
+macOS produces a native, single-architecture ``dist/CuePlayback.app`` plus
+``dist/CuePlayback-macOS-<arch>.dmg`` and ``dist/SHA256SUMS-macOS-<arch>.txt``, where <arch> is
+``arm64`` (Apple Silicon) or ``x86_64`` (Intel). ``--arch`` defaults to ``platform.machine()``;
+it must match the Python running the build (for x86_64 on Apple Silicon, run an x86_64 Python
+under Rosetta with Intel Homebrew in /usr/local). Every Mach-O in the app must be exactly that
+architecture (``lipo -archs``), so an arm64 library can never end up in the Intel app or vice versa.
 
 Native binaries bundled into ``assets/bin`` inside the app:
   * libmpv: ``--mpv-lib`` (default: Windows, the one the app itself would load, e.g.
-    assets/bin/libmpv-2.dll; macOS, Homebrew's /opt/homebrew/opt/mpv/lib or /usr/local/opt/mpv/lib).
+    assets/bin/libmpv-2.dll; macOS, Homebrew's /opt/homebrew/opt/mpv/lib for arm64 or
+    /usr/local/opt/mpv/lib for x86_64).
     On macOS it is bundled as libmpv.dylib and libmpv.2.dylib in Contents/Frameworks/assets/bin
     and Contents/Frameworks, with every dependent dylib copied in and relinked (checked by
     check_mac_bundle)
@@ -25,7 +32,9 @@ minimal PATH, so it can only work if everything it needs is inside the bundle.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -44,7 +53,27 @@ IS_MAC = sys.platform == "darwin"
 DIST = ROOT / "dist"
 WORK = ROOT / "build"
 WIN_ZIP = "CuePlayback-Windows-x64.zip"
-MAC_DMG = "CuePlayback-macOS.dmg"
+MAC_ARCHS = ("arm64", "x86_64")
+# Homebrew's prefix for each CPU: Apple Silicon installs in /opt/homebrew, Intel in /usr/local.
+HOMEBREW_PREFIXES = {"arm64": Path("/opt/homebrew"), "x86_64": Path("/usr/local")}
+
+
+def mac_dmg_name(arch: str) -> str:
+    return f"CuePlayback-macOS-{arch}.dmg"
+
+
+def mac_sums_name(arch: str) -> str:
+    return f"SHA256SUMS-macOS-{arch}.txt"
+
+
+def host_mac_arch(machine: str | None = None) -> str:
+    """``arm64`` or ``x86_64`` for the CPU the build's Python runs on (Rosetta reports x86_64)."""
+    m = (machine if machine is not None else platform.machine()).lower()
+    if m in ("arm64", "aarch64"):
+        return "arm64"
+    if m in ("x86_64", "amd64", "x64"):
+        return "x86_64"
+    raise SystemExit(f"Unsupported macOS CPU architecture: {m!r}")
 
 
 def log(msg: str) -> None:
@@ -111,43 +140,55 @@ def brew_prefix(formula: str = "") -> Path | None:
     return Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
 
 
-HOMEBREW_MPV_LIBS = (Path("/opt/homebrew/opt/mpv/lib"), Path("/usr/local/opt/mpv/lib"))
+HOMEBREW_MPV_LIBS = {arch: prefix / "opt" / "mpv" / "lib" for arch, prefix in HOMEBREW_PREFIXES.items()}
 MAC_LIBMPV_NAMES = ("libmpv.dylib", "libmpv.2.dylib")
 
 
-def homebrew_libmpv() -> Path | None:
-    """Homebrew's libmpv (Apple silicon, then Intel prefix, then whatever ``brew --prefix`` says)."""
-    folders = list(HOMEBREW_MPV_LIBS)
-    prefix = brew_prefix("mpv")
-    if prefix:
-        folders.append(prefix / "lib")
-    for folder in folders:
-        for name in MAC_LIBMPV_NAMES:
-            if (folder / name).is_file():
-                return folder / name
+def homebrew_formula_dir(formula: str, arch: str) -> Path | None:
+    """``<prefix>/opt/<formula>`` of the Homebrew that matches ``arch``, never the other one's."""
+    folder = HOMEBREW_PREFIXES[arch] / "opt" / formula
+    if folder.is_dir():
+        return folder
+    prefix = brew_prefix(formula)  # whatever `brew` is on PATH, only if it is the right Homebrew
+    if prefix and prefix.is_dir() and prefix.is_relative_to(HOMEBREW_PREFIXES[arch]):
+        return prefix
     return None
 
 
-def find_mpv_lib(explicit: str | None) -> Path:
+def homebrew_libmpv(arch: str) -> Path | None:
+    """Homebrew's libmpv for ``arch``: /opt/homebrew/opt/mpv/lib (arm64) or /usr/local/opt/mpv/lib (x86_64)."""
+    folder = homebrew_formula_dir("mpv", arch)
+    for name in MAC_LIBMPV_NAMES:
+        if folder and (folder / "lib" / name).is_file():
+            return folder / "lib" / name
+    return None
+
+
+def find_mpv_lib(explicit: str | None, arch: str | None = None) -> Path:
     if explicit:
         lib = Path(explicit)
+    elif IS_MAC:
+        lib = homebrew_libmpv(arch or host_mac_arch())
     else:
         from cueplayback.utils.paths import find_libmpv  # noqa: PLC0415
 
-        lib = (homebrew_libmpv() or find_libmpv()) if IS_MAC else find_libmpv()
+        lib = find_libmpv()
     if lib is None or not lib.is_file():
-        hint = "brew install mpv, " if IS_MAC else ""
+        brew = HOMEBREW_PREFIXES[arch or host_mac_arch()] / "bin" / "brew" if IS_MAC else None
+        hint = f"{brew} install mpv, " if brew else ""
         raise SystemExit(f"libmpv not found: {hint}put it in assets/bin/ or pass --mpv-lib")
     # Homebrew's libmpv.dylib is a symlink to libmpv.2.dylib: pass the real file. The spec
     # bundles it as both libmpv.dylib and libmpv.2.dylib (see mac_libmpv_copies there).
     return lib.resolve()
 
 
-def find_ffmpeg_tools(ffmpeg_dir: str | None, mpv_lib: Path) -> list[Path]:
+def find_ffmpeg_tools(ffmpeg_dir: str | None, mpv_lib: Path, arch: str | None = None) -> list[Path]:
     exe = ".exe" if IS_WIN else ""
     candidates = [Path(ffmpeg_dir)] if ffmpeg_dir else [mpv_lib.parent, ROOT / "assets" / "bin"]
-    if not ffmpeg_dir and IS_MAC and brew_prefix("ffmpeg"):
-        candidates.append(brew_prefix("ffmpeg") / "bin")
+    if not ffmpeg_dir and IS_MAC:
+        ffmpeg = homebrew_formula_dir("ffmpeg", arch or host_mac_arch())
+        if ffmpeg:
+            candidates.append(ffmpeg / "bin")
     for folder in candidates:
         tools = [folder / f"ffmpeg{exe}", folder / f"ffprobe{exe}"]
         if all(t.is_file() for t in tools):
@@ -164,11 +205,14 @@ def find_ffmpeg_tools(ffmpeg_dir: str | None, mpv_lib: Path) -> list[Path]:
 # --------------------------------------------------------------------------- #
 # PyInstaller
 # --------------------------------------------------------------------------- #
-def pyinstaller(binaries: list[Path], onefile: bool, distpath: Path, version_file: Path | None) -> None:
+def pyinstaller(binaries: list[Path], onefile: bool, distpath: Path, version_file: Path | None,
+                mac_arch: str | None = None) -> None:
     env = dict(os.environ, CUEPLAYBACK_BINARIES=os.pathsep.join(str(b) for b in binaries),
                CUEPLAYBACK_ONEFILE="1" if onefile else "0")
     if version_file:
         env["CUEPLAYBACK_VERSION_FILE"] = str(version_file)
+    if mac_arch:
+        env["CUEPLAYBACK_MAC_ARCH"] = mac_arch  # PyInstaller target_arch + LSArchitecturePriority
     run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--log-level", "WARN",
          "--distpath", distpath, "--workpath", WORK / ("pyi-onefile" if onefile else "pyi"),
          ROOT / "cueplayback.spec"], env=env, cwd=ROOT)
@@ -243,6 +287,51 @@ def check_mac_bundle(app: Path) -> None:
     log("all Mach-O references are inside the bundle or the system")
 
 
+def macho_archs(path: Path) -> set[str] | None:
+    """Architectures of a Mach-O file (``lipo -archs``), or None if it is not one."""
+    with path.open("rb") as fh:
+        magic = fh.read(4)
+    if magic not in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+        return None
+    out = subprocess.run(["lipo", "-archs", str(path)], capture_output=True, text=True)
+    return set(out.stdout.split()) if out.returncode == 0 else None
+
+
+def check_mac_arch(app: Path, arch: str) -> None:
+    """Every Mach-O in the bundle (libmpv, Homebrew dylibs, Qt, Python, the launcher) must be
+    exactly ``arch``: a wrong-architecture library would fail to load on the target Mac, and a
+    universal one would mean PyInstaller did not thin it."""
+    bad, count = [], 0
+    for f in sorted(app.rglob("*")):
+        if not f.is_file() or f.is_symlink():
+            continue
+        archs = macho_archs(f)
+        if archs is None:
+            continue
+        count += 1
+        if archs != {arch}:
+            bad.append(f"{f.relative_to(app)}: {' '.join(sorted(archs)) or '?'}")
+    libmpv = app / "Contents" / "Frameworks" / "assets" / "bin" / "libmpv.dylib"
+    if not libmpv.is_file() or macho_archs(libmpv) != {arch}:
+        bad.insert(0, f"{libmpv.relative_to(app)}: not a {arch} libmpv")
+    if bad:
+        raise SystemExit(f"Bundle is not a pure {arch} app:\n  " + "\n  ".join(bad[:40]))
+    log(f"all {count} Mach-O files are {arch}")
+
+
+def write_checksums(files: list[Path], target: Path) -> None:
+    """``sha256sum`` format (``<hash>  <name>``), checkable with ``shasum -a 256 -c``."""
+    lines = []
+    for f in files:
+        digest = hashlib.sha256()
+        with f.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+        lines.append(f"{digest.hexdigest()}  {f.name}\n")
+    target.write_text("".join(lines), encoding="utf-8")
+    log(f"wrote {target.relative_to(ROOT) if target.is_relative_to(ROOT) else target}")
+
+
 def make_dmg(app: Path, target: Path) -> None:
     target.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="cueplayback-dmg-") as tmp:
@@ -262,14 +351,29 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--ffmpeg-dir", help="folder with ffmpeg + ffprobe to bundle")
     ap.add_argument("--no-ffmpeg", action="store_true", help="bundle no ffmpeg / ffprobe")
     ap.add_argument("--no-onefile", action="store_true", help="Windows: skip the single-file CuePlayback.exe")
+    ap.add_argument("--arch", choices=MAC_ARCHS,
+                    help="macOS: arm64 (Apple Silicon) or x86_64 (Intel); default: this Mac's CPU")
     ap.add_argument("--skip-smoke-test", action="store_true")
     args = ap.parse_args(argv)
     if not (IS_WIN or IS_MAC):
         raise SystemExit("Release builds are made on Windows or macOS")
 
     check_version(args.tag)
-    mpv_lib = find_mpv_lib(args.mpv_lib)
-    binaries = [mpv_lib] + ([] if args.no_ffmpeg else find_ffmpeg_tools(args.ffmpeg_dir, mpv_lib))
+    arch = None
+    if IS_MAC:
+        arch = args.arch or host_mac_arch()
+        if arch != host_mac_arch():
+            raise SystemExit(
+                f"Cannot build {arch} with this {host_mac_arch()} Python: PyInstaller bundles the running "
+                f"interpreter and Homebrew only installs native libraries. "
+                + ("Run an x86_64 Python under Rosetta (arch -x86_64 /usr/local/bin/python3 "
+                   "scripts/build_release.py) with Intel Homebrew in /usr/local, or build on an Intel Mac."
+                   if arch == "x86_64" else "Build on an Apple Silicon Mac."))
+        log(f"macOS target architecture: {arch}")
+    elif args.arch:
+        raise SystemExit("--arch only applies to macOS builds")
+    mpv_lib = find_mpv_lib(args.mpv_lib, arch)
+    binaries = [mpv_lib] + ([] if args.no_ffmpeg else find_ffmpeg_tools(args.ffmpeg_dir, mpv_lib, arch))
     for b in binaries:
         log(f"bundling {b.name}  <- {b}")
     WORK.mkdir(exist_ok=True)
@@ -291,13 +395,16 @@ def main(argv: list[str]) -> int:
             if not args.skip_smoke_test:
                 smoke_test(single)
     else:
-        pyinstaller(binaries, False, DIST, None)
+        pyinstaller(binaries, False, DIST, None, mac_arch=arch)
         app = DIST / f"{__app_name__}.app"
         check_mac_bundle(app)
+        check_mac_arch(app, arch)
         run(["codesign", "--verify", "--deep", "--strict", app])
         if not args.skip_smoke_test:
             smoke_test(app / "Contents" / "MacOS" / __app_name__)
-        make_dmg(app, DIST / MAC_DMG)
+        dmg = DIST / mac_dmg_name(arch)
+        make_dmg(app, dmg)
+        write_checksums([dmg], DIST / mac_sums_name(arch))
     log("done")
     return 0
 
